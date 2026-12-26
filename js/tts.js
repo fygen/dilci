@@ -87,12 +87,13 @@
     }
   }
 
-  function playBlob(blob) {
+  function playBlob(blob, rateOverride) {
     return new Promise((resolve, reject) => {
       try {
         const url = URL.createObjectURL(blob);
         const audio = new Audio(url);
-        audio.playbackRate = Math.min(1.5, Math.max(0.6, settings.rate || 1));
+        const r = typeof rateOverride === 'number' ? rateOverride : (settings.rate || 1);
+        audio.playbackRate = Math.min(1.5, Math.max(0.6, r));
         currentAudio = audio;
         currentObjectUrl = url;
         audio.onended = () => {
@@ -190,13 +191,13 @@
     }
   }
 
-  function speakWebSpeech(cleanText, langCode) {
+  function speakWebSpeech(cleanText, langCode, rateOverride) {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       return false;
     }
     const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.lang = langCode || 'en-US';
-    utterance.rate = settings.rate || 0.9;
+    utterance.rate = typeof rateOverride === 'number' ? rateOverride : (settings.rate || 0.9);
 
     const voices = getVoicesForLang(langCode);
     const savedName = settings.voicesByLang[langCode] || settings.voicesByLang[(langCode || '').split('-')[0]];
@@ -222,7 +223,7 @@
       if (played) return true;
     }
 
-    const ok = speakWebSpeech(clean, langCode);
+    const ok = speakWebSpeech(clean, langCode, opts.rate);
     if (!ok && typeof opts.onUnsupported === 'function') {
       opts.onUnsupported();
     }

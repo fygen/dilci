@@ -321,11 +321,64 @@
     return scoreToResult(maxScore, best);
   }
 
+  function escapeRegex(s) {
+    return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  /**
+   * Boşluk doldurma (Cloze) sorusu üretici:
+   * Örnek cümledeki hedef kelimeyi/ifadeyi maskeler ve varsa parantez içi çeviri ipucunu korur.
+   */
+  function buildCloze(word, example) {
+    if (!word || !example) return null;
+    const rawEx = String(example).trim();
+    const parenIdx = rawEx.indexOf('(');
+    const sentencePart = (parenIdx !== -1 ? rawEx.slice(0, parenIdx) : rawEx).trim();
+    let translationHint = '';
+    if (parenIdx !== -1) {
+      const closeIdx = rawEx.lastIndexOf(')');
+      if (closeIdx > parenIdx) {
+        translationHint = rawEx.slice(parenIdx + 1, closeIdx).trim();
+      }
+    }
+    if (!sentencePart) return null;
+
+    const cleanWord = String(word)
+      .replace(/\(.*?\)/g, ' ')
+      .replace(/[’‘]/g, "'")
+      .replace(/[!?.]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleanWord.length < 2) return null;
+
+    const base = stripArticle(cleanWord);
+    const candidates = base && base !== cleanWord ? [cleanWord, base] : [cleanWord];
+
+    for (const cand of candidates) {
+      const escaped = escapeRegex(cand).replace(/'/g, "['’]");
+      const re = new RegExp(`(^|[^\\p{L}\\p{N}])(${escaped}(?:s|es|ed|ing|er|est|en)?)(?=$|[^\\p{L}\\p{N}])`, 'iu');
+      const m = sentencePart.match(re);
+      if (m) {
+        const matchedWord = m[2];
+        const maskedSentence = sentencePart.replace(re, `$1_____`);
+        return {
+          fullSentence: sentencePart,
+          maskedSentence,
+          matchedWord,
+          baseWord: cand,
+          translationHint
+        };
+      }
+    }
+    return null;
+  }
+
   return {
     evaluate: evaluateSimilarity,
     evaluateTarget,
     normalizeMultiLang,
     extractCandidates: extractMeaningCandidates,
-    toLowerTr
+    toLowerTr,
+    buildCloze
   };
 }));

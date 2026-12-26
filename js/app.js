@@ -64,7 +64,8 @@
       index: 0,
       score: 0,
       answered: false,
-      missedItems: []
+      missedItems: [],
+      hintStep: 0
     },
 
     exam: {
@@ -151,6 +152,8 @@
     updateColumnToggleButtons();
     renderTable();
     updateGlobalStats();
+    window.addEventListener('hashchange', () => handleUrlHash());
+    handleUrlHash();
   }
 
   function registerServiceWorker() {
@@ -361,8 +364,23 @@
 
     // Keyboard shortcuts
     window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeImportModal();
+        closeShortcutsModal();
+        const pop = document.getElementById('audioPopover');
+        if (pop) pop.classList.remove('open');
+        return;
+      }
+
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
       if (document.getElementById('importModal').classList.contains('active')) return;
+      if (document.getElementById('shortcutsModal').classList.contains('active')) return;
+
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        openShortcutsModal();
+        return;
+      }
 
       if (state.activeTab === 'flashcard') {
         if (e.code === 'Space' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
@@ -378,15 +396,22 @@
         } else if (e.key === '3' || e.key.toLowerCase() === 'k') {
           rateFlashcard('good');
         }
-      } else if (state.activeTab === 'quiz' && state.quiz.mode === 'mc') {
-        if (!state.quiz.answered) {
-          const map = { '1': 0, '2': 1, '3': 2, '4': 3, a: 0, b: 1, c: 2, d: 3 };
-          const idx = map[e.key.toLowerCase()];
-          if (idx !== undefined) {
-            const btns = document.querySelectorAll('#quizOptions .quiz-opt-btn');
-            if (btns[idx]) btns[idx].click();
+      } else if (state.activeTab === 'quiz') {
+        if (state.quiz.mode === 'mc') {
+          if (!state.quiz.answered) {
+            const map = { '1': 0, '2': 1, '3': 2, '4': 3, a: 0, b: 1, c: 2, d: 3 };
+            const idx = map[e.key.toLowerCase()];
+            if (idx !== undefined) {
+              const btns = document.querySelectorAll('#quizOptions .quiz-opt-btn');
+              if (btns[idx]) btns[idx].click();
+            }
+          } else if (e.key === 'Enter') {
+            nextQuizQuestion();
           }
-        } else if (e.key === 'Enter') {
+        } else if (state.quiz.mode === 'dictation' && e.key.toLowerCase() === 'r') {
+          e.preventDefault();
+          speakDictation(false);
+        } else if (state.quiz.answered && e.key === 'Enter') {
           nextQuizQuestion();
         }
       }
@@ -1030,10 +1055,43 @@
     resView.classList.add('hidden');
     playView.classList.remove('hidden');
 
+    if (mode === 'cloze') {
+      pool = pool
+        .map(item => ({ item, cloze: window.SemanticSimilarity.buildCloze(item.word, item.example) }))
+        .filter(x => Boolean(x.cloze));
+      if (pool.length === 0) {
+        document.getElementById('quizTargetWordRow').classList.add('hidden');
+        document.getElementById('quizClozeSentence').classList.add('hidden');
+        document.getElementById('quizDictationControls').classList.add('hidden');
+        document.getElementById('quizOptions').innerHTML = '';
+        document.getElementById('quizTypingWrap').classList.add('hidden');
+        document.getElementById('quizHintRow').classList.add('hidden');
+        document.getElementById('quizFeedback').textContent = window.I18N.t('quizNoClozeWords');
+        document.getElementById('quizCounter').textContent = '0 / 0';
+        return;
+      }
+      const selected = fisherYates(pool).slice(0, Math.min(count, pool.length));
+      state.quiz = {
+        mode: 'cloze',
+        index: 0,
+        score: 0,
+        answered: false,
+        missedItems: [],
+        hintStep: 0,
+        questions: selected.map(({ item, cloze }) => ({ item, cloze, options: [], isT2N: false }))
+      };
+      renderQuizQuestion();
+      return;
+    }
+
     if (pool.length === 0 || (mode === 'mc' && getWordsForDeckId(state.activeDeckId).length < 4)) {
       document.getElementById('quizTargetWord').textContent = '—';
+      document.getElementById('quizTargetWordRow').classList.remove('hidden');
+      document.getElementById('quizClozeSentence').classList.add('hidden');
+      document.getElementById('quizDictationControls').classList.add('hidden');
       document.getElementById('quizOptions').innerHTML = '';
       document.getElementById('quizTypingWrap').classList.add('hidden');
+      document.getElementById('quizHintRow').classList.add('hidden');
       document.getElementById('quizFeedback').textContent = window.I18N.t('quizNoWords');
       document.getElementById('quizCounter').textContent = '0 / 0';
       return;
@@ -1052,17 +1110,22 @@
       score: 0,
       answered: false,
       missedItems: [],
+      hintStep: 0,
       questions: selected.map(item => {
-        const isT2N = state.direction === 't2n';
+        const isT2N = mode === 'dictation' ? false : state.direction === 't2n';
         const correctText = cleanOpt(isT2N ? item.meaning : item.word);
-        const others = fisherYates(distractorSource.filter(w => w.id !== item.id))
-          .map(o => cleanOpt(isT2N ? o.meaning : o.word))
-          .filter(t => t && t.toLowerCase() !== correctText.toLowerCase());
+        const others = mode === 'mc'
+          ? fisherYates(distractorSource.filter(w => w.id !== item.id))
+              .map(o => cleanOpt(isT2N ? o.meaning : o.word))
+              .filter(t => t && t.toLowerCase() !== correctText.toLowerCase())
+          : [];
         const uniqueOthers = Array.from(new Set(others)).slice(0, 3);
-        const options = fisherYates([
-          { text: correctText, isCorrect: true },
-          ...uniqueOthers.map(t => ({ text: t, isCorrect: false }))
-        ]);
+        const options = mode === 'mc'
+          ? fisherYates([
+              { text: correctText, isCorrect: true },
+              ...uniqueOthers.map(t => ({ text: t, isCorrect: false }))
+            ])
+          : [];
         return { item, options, isT2N };
       })
     };
@@ -1073,25 +1136,35 @@
   function renderQuizQuestion() {
     const q = state.quiz.questions[state.quiz.index];
     state.quiz.answered = false;
+    state.quiz.hintStep = 0;
 
     document.getElementById('quizCounter').textContent = `${state.quiz.index + 1} / ${state.quiz.questions.length}`;
     document.getElementById('quizScore').textContent = `Skor: ${state.quiz.score}`;
     document.getElementById('quizUnitTag').textContent = q.item.unit
       ? `${window.I18N.t('scopeUnitPrefix')} ${q.item.unit}`
       : (q.item.category || '');
-    document.getElementById('quizLabel').textContent = q.isT2N
-      ? window.I18N.t('quizQuestionLabelTarget')
-      : window.I18N.t('quizQuestionLabelNative');
-    document.getElementById('quizTargetWord').textContent = q.isT2N ? q.item.word : q.item.meaning;
-    document.getElementById('quizAudioBtn').classList.toggle('hidden', !q.isT2N);
     document.getElementById('quizFeedback').innerHTML = '';
     document.getElementById('quizNextBtn').classList.add('hidden');
+    document.getElementById('quizHintText').textContent = '';
 
+    const wordRow = document.getElementById('quizTargetWordRow');
+    const clozeEl = document.getElementById('quizClozeSentence');
+    const dictEl = document.getElementById('quizDictationControls');
     const optsEl = document.getElementById('quizOptions');
     const typeWrap = document.getElementById('quizTypingWrap');
+    const hintRow = document.getElementById('quizHintRow');
+    const hintLabel = document.getElementById('quizHintBtnLabel');
+    const labelEl = document.getElementById('quizLabel');
 
     if (state.quiz.mode === 'mc') {
+      labelEl.textContent = q.isT2N ? window.I18N.t('quizQuestionLabelTarget') : window.I18N.t('quizQuestionLabelNative');
+      wordRow.classList.remove('hidden');
+      document.getElementById('quizTargetWord').textContent = q.isT2N ? q.item.word : q.item.meaning;
+      document.getElementById('quizAudioBtn').classList.toggle('hidden', !q.isT2N);
+      clozeEl.classList.add('hidden');
+      dictEl.classList.add('hidden');
       typeWrap.classList.add('hidden');
+      hintRow.classList.add('hidden');
       optsEl.classList.remove('hidden');
       optsEl.innerHTML = '';
       q.options.forEach((opt, i) => {
@@ -1106,13 +1179,76 @@
     } else {
       optsEl.classList.add('hidden');
       typeWrap.classList.remove('hidden');
+      hintRow.classList.remove('hidden');
+
+      if (state.quiz.mode === 'cloze') {
+        labelEl.textContent = window.I18N.t('quizClozeLabel');
+        wordRow.classList.add('hidden');
+        dictEl.classList.add('hidden');
+        clozeEl.classList.remove('hidden');
+        const safeMasked = escapeHtml(q.cloze.maskedSentence).replace('_____', '<span class="cloze-blank">_____</span>');
+        const hintLine = q.cloze.translationHint
+          ? `<div class="cloze-hint">${escapeHtml(q.cloze.translationHint)}</div>`
+          : `<div class="cloze-hint">${escapeHtml(q.item.meaning)}</div>`;
+        clozeEl.innerHTML = safeMasked + hintLine;
+        hintLabel.textContent = window.I18N.t('quizFirstLetterHint');
+      } else if (state.quiz.mode === 'dictation') {
+        labelEl.textContent = window.I18N.t('quizDictationLabel');
+        wordRow.classList.add('hidden');
+        clozeEl.classList.add('hidden');
+        dictEl.classList.remove('hidden');
+        hintLabel.textContent = window.I18N.t('quizMeaningHint');
+        speakDictation(false);
+      } else {
+        labelEl.textContent = q.isT2N ? window.I18N.t('quizQuestionLabelTarget') : window.I18N.t('quizQuestionLabelNative');
+        wordRow.classList.remove('hidden');
+        document.getElementById('quizTargetWord').textContent = q.isT2N ? q.item.word : q.item.meaning;
+        document.getElementById('quizAudioBtn').classList.toggle('hidden', !q.isT2N);
+        clozeEl.classList.add('hidden');
+        dictEl.classList.add('hidden');
+        hintLabel.textContent = window.I18N.t('quizFirstLetterHint');
+      }
+
       const inp = document.getElementById('quizTypeInput');
       inp.value = '';
       inp.disabled = false;
       inp.className = 'student-input quiz-type-input';
+      inp.placeholder = state.quiz.mode === 'type' && q.isT2N
+        ? window.I18N.t('inputPlaceholderTr')
+        : window.I18N.t('inputPlaceholderTarget');
       inp.focus();
       document.getElementById('quizCheckBtn').disabled = false;
     }
+  }
+
+  function speakDictation(slow) {
+    const q = state.quiz.questions[state.quiz.index];
+    if (!q) return;
+    const deck = q.item.deckId ? getDeckById(q.item.deckId) : null;
+    const langCode = (deck && deck.targetLang) || getActiveLangMeta().target.code;
+    window.TTS.speak(q.item.word, langCode, {
+      rate: slow ? 0.7 : undefined,
+      forceWebSpeech: Boolean(slow),
+      onUnsupported: () => showToast(window.I18N.t('toastNoSpeech'))
+    });
+  }
+
+  function revealQuizHint() {
+    const q = state.quiz.questions[state.quiz.index];
+    if (!q) return;
+    state.quiz.hintStep++;
+    const hintEl = document.getElementById('quizHintText');
+    if (state.quiz.mode === 'dictation') {
+      hintEl.textContent = state.quiz.hintStep === 1
+        ? q.item.meaning
+        : `${q.item.meaning} • ${q.item.word.slice(0, Math.min(q.item.word.length, state.quiz.hintStep))}…`;
+      return;
+    }
+    const target = state.quiz.mode === 'cloze'
+      ? q.cloze.matchedWord
+      : (q.isT2N ? q.item.meaning : q.item.word);
+    const n = Math.min(target.length, state.quiz.hintStep);
+    hintEl.textContent = target.slice(0, n) + (n < target.length ? '…' : '');
   }
 
   function speakQuizPrompt() {
@@ -1158,20 +1294,32 @@
     inp.disabled = true;
     document.getElementById('quizCheckBtn').disabled = true;
 
-    const sim = evaluateAnswer(val, q.item, q.isT2N ? 't2n' : 'n2t');
+    let sim;
+    if (state.quiz.mode === 'cloze' && q.cloze) {
+      const deck = q.item.deckId ? getDeckById(q.item.deckId) : null;
+      const tLang = (deck && deck.targetLang) || getActiveLangMeta().target.code || 'en-US';
+      const s1 = window.SemanticSimilarity.evaluateTarget(val, q.cloze.matchedWord, tLang);
+      const s2 = window.SemanticSimilarity.evaluateTarget(val, q.item.word, tLang);
+      sim = s1.score >= s2.score ? s1 : s2;
+    } else {
+      sim = evaluateAnswer(val, q.item, (state.quiz.mode === 'dictation' || !q.isT2N) ? 'n2t' : 't2n');
+    }
     const isOk = sim.score >= 80;
     const fb = document.getElementById('quizFeedback');
+    const detail = state.quiz.mode === 'cloze' && q.cloze
+      ? `${q.cloze.fullSentence} (${q.item.word})`
+      : `${q.item.word} = ${q.item.meaning}`;
 
     if (isOk) {
       inp.classList.add('sim-perfect');
       state.quiz.score++;
       await saveReview(q.item.id, 'good');
-      fb.innerHTML = `<span style="color:var(--success);">✅ %${sim.score} — ${escapeHtml(q.item.word)} = ${escapeHtml(q.item.meaning)}</span>`;
+      fb.innerHTML = `<span style="color:var(--success);">✅ %${sim.score} — ${escapeHtml(detail)}</span>`;
     } else {
       inp.classList.add('sim-low');
       state.quiz.missedItems.push(q.item);
       await saveReview(q.item.id, 'again');
-      fb.innerHTML = `<span style="color:var(--danger);">❌ %${sim.score} — ${escapeHtml(q.item.word)} = ${escapeHtml(q.item.meaning)}</span>`;
+      fb.innerHTML = `<span style="color:var(--danger);">❌ %${sim.score} — ${escapeHtml(detail)}</span>`;
     }
     document.getElementById('quizScore').textContent = `Skor: ${state.quiz.score}`;
     document.getElementById('quizNextBtn').classList.remove('hidden');
@@ -1533,6 +1681,7 @@
             <span>${count} kelime • ${escapeHtml(d.targetLang)} → ${escapeHtml(d.nativeLang)}</span>
           </div>
           <div class="button-group">
+            <button type="button" class="btn btn-xs" title="${escapeAttr(window.I18N.t('btnShareDeck'))}" onclick="window.app.shareDeckById('${safeId}', false)">🔗</button>
             <button type="button" class="btn btn-xs btn-primary" onclick="window.app.selectDeck('${safeId}')">${escapeHtml(window.I18N.t('statsStudyBtn'))}</button>
             ${!d.isBuiltIn ? `<button type="button" class="btn btn-xs btn-danger" onclick="window.app.deleteDeck('${safeId}')">${escapeHtml(window.I18N.t('statsDeleteBtn'))}</button>` : ''}
           </div>
@@ -1630,8 +1779,142 @@
     onImportDestChange();
     state.importPreviewRows = [];
     document.getElementById('importInput').value = '';
+    const urlInp = document.getElementById('importUrlInput');
+    if (urlInp) urlInp.value = '';
+    const bm = document.getElementById('bookmarkletLink');
+    if (bm && window.Share) {
+      bm.setAttribute('href', window.Share.buildBookmarkletCode());
+    }
     document.getElementById('importPreviewSection').classList.add('hidden');
     document.getElementById('importModal').classList.add('active');
+  }
+
+  // ==========================================================================
+  // STAGE 2: SERVERLESS SHARE (#share=...), REMOTE URL, BOOKMARKLET & SHORTCUTS
+  // ==========================================================================
+  async function handleUrlHash() {
+    const hash = (typeof location !== 'undefined' && location.hash) ? location.hash : '';
+    if (!hash || !window.Share) return;
+
+    if (hash.startsWith('#share=')) {
+      const token = hash.slice(7);
+      try {
+        const deck = await window.Share.decodeTokenToDeck(token);
+        openImportModal(true);
+        document.getElementById('newDeckName').value = deck.name;
+        document.getElementById('newDeckTargetLang').value = window.getLanguage(deck.targetLang).code;
+        document.getElementById('newDeckNativeLang').value = window.getLanguage(deck.nativeLang).code;
+        setImportPreview('Paylaşılan Deste', deck.rows, 0);
+        showToast(window.I18N.t('toastShareImported'));
+      } catch (e) {
+        showToast(window.I18N.t('toastUrlError'));
+      }
+      clearUrlHash();
+    } else if (hash.startsWith('#import=')) {
+      const token = hash.slice(8);
+      try {
+        const payload = window.Share.decodeImportPayload(token);
+        openImportModal(true);
+        document.getElementById('newDeckName').value = payload.source || 'Web Import';
+        document.getElementById('importInput').value = payload.text;
+        runImportPreviewFromTextarea();
+        showToast(window.I18N.t('toastImportReceived', { source: payload.source || 'web' }));
+      } catch (e) {
+        showToast(window.I18N.t('toastUrlError'));
+      }
+      clearUrlHash();
+    }
+  }
+
+  function clearUrlHash() {
+    if (typeof history !== 'undefined' && history.replaceState) {
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+  }
+
+  async function shareActiveDeck() {
+    const deckId = state.activeDeckId === 'all' ? 'auzef-yd1' : state.activeDeckId;
+    await shareDeckById(deckId, true);
+  }
+
+  async function shareDeckById(deckId, useCurrentScope) {
+    if (!window.Share) return;
+    const deck = getDeckById(deckId);
+    let words = getWordsForDeckId(deckId);
+    let shareName = deck.name;
+
+    if (useCurrentScope && state.scope !== 'all') {
+      words = getScopedWords();
+      shareName = `${deck.name} — ${state.scope}`;
+    }
+
+    if (!words.length) return;
+    const token = await window.Share.encodeDeckToToken({
+      name: shareName,
+      targetLang: deck.targetLang,
+      nativeLang: deck.nativeLang
+    }, words);
+
+    if (token.length > window.Share.MAX_SHARE_TOKEN_LEN) {
+      showToast(window.I18N.t('toastShareTooLarge', { len: token.length }));
+      return;
+    }
+
+    const url = window.Share.buildShareUrl(null, token);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast(window.I18N.t('toastLinkCopied', { count: words.length }));
+        return;
+      } catch (e) {}
+    }
+    prompt(window.I18N.t('btnShareDeck'), url);
+  }
+
+  async function fetchImportUrl() {
+    const urlInp = document.getElementById('importUrlInput');
+    const rawUrl = urlInp ? urlInp.value.trim() : '';
+    if (!rawUrl) return;
+    const btn = document.getElementById('btnFetchUrl');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await window.Importer.fetchFromUrl(rawUrl);
+      document.getElementById('importInput').value = res.rawText;
+      setImportPreview(res.format, res.rows, res.skipped);
+      const nameInp = document.getElementById('newDeckName');
+      if (nameInp && !nameInp.value.trim()) {
+        try {
+          const u = new URL(res.url);
+          nameInp.value = decodeURIComponent(u.pathname.split('/').pop() || u.hostname).replace(/\.(csv|tsv|txt|json)$/i, '');
+        } catch (e) {}
+      }
+      showToast(window.I18N.t('toastUrlFetched', { count: res.rows.length }));
+    } catch (e) {
+      showToast(window.I18N.t('toastUrlError'));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function copyBookmarkletCode() {
+    if (!window.Share) return;
+    const code = window.Share.buildBookmarkletCode();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(code);
+        showToast(window.I18N.t('toastBookmarkletCopied'));
+        return;
+      } catch (e) {}
+    }
+    prompt('Bookmarklet:', code);
+  }
+
+  function openShortcutsModal() {
+    document.getElementById('shortcutsModal').classList.add('active');
+  }
+
+  function closeShortcutsModal() {
+    document.getElementById('shortcutsModal').classList.remove('active');
   }
 
   function closeImportModal() {
@@ -1830,6 +2113,14 @@
     onImportDestChange,
     handleImportFile,
     swapImportPreview,
-    saveImportData
+    saveImportData,
+    shareActiveDeck,
+    shareDeckById,
+    fetchImportUrl,
+    copyBookmarkletCode,
+    openShortcutsModal,
+    closeShortcutsModal,
+    speakDictation,
+    revealQuizHint
   };
 })();

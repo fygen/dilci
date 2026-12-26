@@ -1481,6 +1481,144 @@ table.oe-blog tbody tr:hover {
   text-align: right;
 }
 
+/* ==========================================================================
+   STAGE 2: Cloze, Dictation, URL Import, Bookmarklet & Shortcuts Modal
+   ========================================================================== */
+.cloze-sentence {
+  font-size: clamp(1.1rem, 2.4vw, 1.45rem);
+  font-weight: 700;
+  line-height: 1.6;
+  color: var(--text-main);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px 20px;
+  margin: 0 auto 10px;
+  max-width: 620px;
+}
+
+.cloze-blank {
+  display: inline-block;
+  min-width: 84px;
+  padding: 0 10px;
+  margin: 0 3px;
+  border-bottom: 3px solid var(--primary);
+  color: var(--primary);
+  background: var(--primary-light);
+  border-radius: 4px 4px 0 0;
+  letter-spacing: 2px;
+}
+
+.cloze-hint {
+  font-size: 0.88rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-top: 8px;
+}
+
+.dictation-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.quiz-hint-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.quiz-hint-text {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.url-import-row {
+  display: flex;
+  gap: 8px;
+}
+
+.bookmarklet-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: 0.82rem;
+}
+
+.bookmarklet-box p {
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+.bookmarklet-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #ffffff;
+  text-decoration: none;
+  font-weight: 700;
+  font-size: 0.8rem;
+  cursor: grab;
+  box-shadow: var(--shadow-sm);
+}
+
+.bookmarklet-pill:hover {
+  background: var(--primary-hover);
+}
+
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+@media (min-width: 580px) {
+  .shortcuts-grid { grid-template-columns: 1fr 1fr; }
+}
+
+.shortcuts-group h4 {
+  font-size: 0.86rem;
+  color: var(--primary);
+  margin-bottom: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sc-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+kbd {
+  display: inline-block;
+  padding: 2px 6px;
+  font-size: 0.76rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 700;
+  color: var(--text-main);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+}
+
 @media (max-width: 768px) {
   body { padding: 10px 8px 40px; }
   .header-card, .panel-card { padding: 14px; }

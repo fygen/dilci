@@ -1,7 +1,7 @@
 /**
  * sw.js - Dilci Offline Service Worker (GitHub Pages subpath ./ uyumlu)
  */
-const CACHE_NAME = 'dilci-shell-v1';
+const CACHE_NAME = 'dilci-shell-v2';
 const APP_SHELL = [
   './',
   './index.html',
@@ -19,6 +19,7 @@ const APP_SHELL = [
   './js/similarity.js',
   './js/tts.js',
   './js/importer.js',
+  './js/share.js',
   './js/app.js'
 ];
 

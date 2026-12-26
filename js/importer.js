@@ -292,10 +292,76 @@
     }));
   }
 
+  function normalizeRemoteUrl(rawUrl) {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) throw new Error('INVALID_URL');
+    let u;
+    try {
+      u = new URL(trimmed);
+    } catch (e) {
+      throw new Error('INVALID_URL');
+    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      throw new Error('INVALID_URL');
+    }
+
+    // GitHub blob -> raw.githubusercontent.com
+    const ghMatch = u.hostname === 'github.com' && u.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/(.+)$/);
+    if (ghMatch) {
+      return `https://raw.githubusercontent.com/${ghMatch[1]}/${ghMatch[2]}/${ghMatch[3]}`;
+    }
+
+    // Google Sheets /edit -> /export?format=csv (preserve gid if present)
+    const gsMatch = u.hostname === 'docs.google.com' && u.pathname.match(/^\/spreadsheets\/d\/([^/]+)\/edit/);
+    if (gsMatch) {
+      let gid = u.searchParams.get('gid');
+      if (!gid && u.hash) {
+        const hm = u.hash.match(/gid=(\d+)/);
+        if (hm) gid = hm[1];
+      }
+      return `https://docs.google.com/spreadsheets/d/${gsMatch[1]}/export?format=csv${gid ? '&gid=' + gid : ''}`;
+    }
+
+    return u.toString();
+  }
+
+  async function fetchFromUrl(rawUrl, timeoutMs = 8000) {
+    const normalized = normalizeRemoteUrl(rawUrl);
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    let res;
+    try {
+      res = await fetch(normalized, controller ? { signal: controller.signal } : {});
+    } catch (e) {
+      if (timer) clearTimeout(timer);
+      throw new Error('CORS_OR_NETWORK');
+    }
+    if (timer) clearTimeout(timer);
+    if (!res.ok) {
+      const err = new Error('HTTP_ERROR');
+      err.status = res.status;
+      throw err;
+    }
+    const text = await res.text();
+    const parsed = /<table/i.test(text) ? parseHtmlTable(text) : parseText(text);
+    if (!parsed.rows || parsed.rows.length === 0) {
+      throw new Error('EMPTY_RESULT');
+    }
+    return {
+      url: normalized,
+      rawText: text,
+      format: parsed.format,
+      rows: parsed.rows,
+      skipped: parsed.skipped
+    };
+  }
+
   return {
     parseHtmlTable,
     parseText,
     swapWordMeaning,
-    isHeaderRow
+    isHeaderRow,
+    normalizeRemoteUrl,
+    fetchFromUrl
   };
 }));

@@ -57,6 +57,8 @@
             </div>
           </div>
         </div>
+        <button type="button" class="btn btn-sm btn-icon" id="btnShareDeck" data-i18n-title="btnShareDeck" onclick="window.app.shareActiveDeck()">🔗</button>
+        <button type="button" class="btn btn-sm btn-icon" id="btnShortcuts" data-i18n-title="btnShortcuts" onclick="window.app.openShortcutsModal()">⌨️</button>
         <button type="button" class="btn btn-sm" id="btnUiLang" data-i18n-title="btnLangTitle" onclick="window.app.toggleUiLang()">TR / EN</button>
         <button type="button" class="btn btn-sm btn-icon" id="btnTheme" data-i18n-title="btnThemeTitle" onclick="window.app.toggleTheme()">🌙</button>
         <button type="button" class="btn btn-sm btn-success hidden" id="btnInstallPwa" onclick="window.app.installPwa()">
@@ -236,6 +238,8 @@
           <select id="quizModeSelect" class="select-input select-sm">
             <option value="mc" data-i18n="quizModeMc">Çoktan Seçmeli</option>
             <option value="type" data-i18n="quizModeType">Yazarak Test</option>
+            <option value="cloze" data-i18n="quizModeCloze">🧩 Boşluk Doldurma (Cloze)</option>
+            <option value="dictation" data-i18n="quizModeDictation">🎧 Dinle &amp; Yaz (Dictation)</option>
           </select>
         </label>
         <label class="inline-field">
@@ -268,9 +272,14 @@
 
         <div class="quiz-question-box">
           <div class="quiz-label" id="quizLabel">Bu ifadenin anlamı nedir?</div>
-          <div class="quiz-target-word">
+          <div class="quiz-target-word" id="quizTargetWordRow">
             <span id="quizTargetWord">Word</span>
             <button type="button" class="btn-audio" id="quizAudioBtn" onclick="window.app.speakQuizPrompt()">🔊</button>
+          </div>
+          <div id="quizClozeSentence" class="cloze-sentence hidden"></div>
+          <div id="quizDictationControls" class="dictation-controls hidden">
+            <button type="button" class="btn btn-primary" onclick="window.app.speakDictation(false)">🔊 <span data-i18n="quizListenAgain">Tekrar Dinle (R)</span></button>
+            <button type="button" class="btn" onclick="window.app.speakDictation(true)">🐢 <span data-i18n="quizListenSlow">Yavaş (0.7x)</span></button>
           </div>
         </div>
 
@@ -279,6 +288,10 @@
         <div class="quiz-typing-wrap hidden" id="quizTypingWrap">
           <input type="text" id="quizTypeInput" class="student-input quiz-type-input" placeholder="Cevabınızı yazın ve Enter'a basın...">
           <button type="button" class="btn btn-primary" id="quizCheckBtn" onclick="window.app.checkTypingQuiz()" data-i18n="quizCheck">Kontrol Et</button>
+        </div>
+        <div id="quizHintRow" class="quiz-hint-row hidden">
+          <button type="button" class="btn btn-xs" id="quizHintBtn" onclick="window.app.revealQuizHint()">💡 <span id="quizHintBtnLabel">İlk Harf İpucu</span></button>
+          <span id="quizHintText" class="quiz-hint-text"></span>
         </div>
 
         <div class="quiz-feedback" id="quizFeedback"></div>
@@ -483,8 +496,25 @@
       </div>
 
       <div class="form-row" style="margin-top: 12px;">
+        <label for="importUrlInput" data-i18n="modalUrlLabel">🌐 URL’den Çek (GitHub Raw / Gist / Google Sheets CSV):</label>
+        <div class="url-import-row">
+          <input type="url" id="importUrlInput" class="text-input" data-i18n-placeholder="modalUrlPh" placeholder="https://raw.githubusercontent.com/... veya Google Sheets linki">
+          <button type="button" class="btn btn-sm btn-primary" id="btnFetchUrl" onclick="window.app.fetchImportUrl()" data-i18n="modalUrlFetch">Getir</button>
+        </div>
+      </div>
+
+      <div class="form-row" style="margin-top: 12px;">
         <label for="importInput" data-i18n="modalPasteLabel">Veya web sitesinden tablo / liste yapıştırın:</label>
         <textarea id="importInput" class="bulk-textarea" data-i18n-placeholder="modalPastePh" placeholder="Web sitesi tablosu, Excel (Tab), Markdown (|), Quizlet, ChatGPT listesi, CSV, &quot;;&quot; veya &quot;:&quot; desteklenir..."></textarea>
+      </div>
+
+      <div class="bookmarklet-box">
+        <strong data-i18n="modalBookmarkletTitle">🔖 Tarayıcı Bookmarklet (Herhangi Bir Siteden Aktar)</strong>
+        <p data-i18n="modalBookmarkletDesc">Aşağıdaki butonu tarayıcı yer imleri çubuğuna sürükleyin. Herhangi bir sitede kelime/tablo seçip tıkladığınızda tek tıkla Dilci’ye aktarılır.</p>
+        <div class="button-group" style="margin-top: 8px;">
+          <a id="bookmarkletLink" class="bookmarklet-pill" href="#" onclick="event.preventDefault(); window.app.copyBookmarkletCode();">📌 <span data-i18n="modalBookmarkletBtn">Dilci’ye Aktar</span></a>
+          <button type="button" class="btn btn-xs" onclick="window.app.copyBookmarkletCode()">📋 <span data-i18n="modalBookmarkletCopy">Kodu Kopyala</span></button>
+        </div>
       </div>
 
       <div id="importPreviewSection" class="preview-section hidden">
@@ -514,6 +544,45 @@
   </div>
 </div>
 
+<!-- ======================================================================== -->
+<!-- KLAVYE KISAYOLLARI MODALI                                                -->
+<!-- ======================================================================== -->
+<div class="modal-backdrop" id="shortcutsModal" onclick="if(event.target === this) window.app.closeShortcutsModal()">
+  <div class="modal">
+    <div class="modal-header">
+      <h2>⌨️ <span data-i18n="shortcutsTitle">Klavye Kısayolları</span></h2>
+      <button type="button" class="modal-close" onclick="window.app.closeShortcutsModal()">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="shortcuts-grid">
+        <div class="shortcuts-group">
+          <h4 data-i18n="scGlobal">Genel</h4>
+          <div class="sc-row"><span><kbd>?</kbd></span><span data-i18n="scHelpDesc">Kısayol rehberini aç</span></div>
+          <div class="sc-row"><span><kbd>Esc</kbd></span><span data-i18n="scEscDesc">Açık modal / pencereyi kapat</span></div>
+        </div>
+        <div class="shortcuts-group">
+          <h4 data-i18n="scTable">Akıllı Tablo</h4>
+          <div class="sc-row"><span><kbd>Enter</kbd></span><span data-i18n="scEnterRowDesc">Sonraki satıra geç</span></div>
+        </div>
+        <div class="shortcuts-group">
+          <h4 data-i18n="scFlashcard">3D Flashcard</h4>
+          <div class="sc-row"><span><kbd>Space</kbd> / <kbd>↑</kbd> <kbd>↓</kbd></span><span data-i18n="scFlipDesc">Kartı çevir</span></div>
+          <div class="sc-row"><span><kbd>←</kbd> / <kbd>→</kbd></span><span data-i18n="scNavDesc">Önceki / Sonraki kart</span></div>
+          <div class="sc-row"><span><kbd>1</kbd> / <kbd>Z</kbd></span><span data-i18n="scAgainDesc">Bilmedim (Tekrara al)</span></div>
+          <div class="sc-row"><span><kbd>2</kbd></span><span data-i18n="scHardDesc">Zor</span></div>
+          <div class="sc-row"><span><kbd>3</kbd> / <kbd>K</kbd></span><span data-i18n="scGoodDesc">Biliyorum</span></div>
+        </div>
+        <div class="shortcuts-group">
+          <h4 data-i18n="scQuiz">Kelime Quizi</h4>
+          <div class="sc-row"><span><kbd>1</kbd>–<kbd>4</kbd> / <kbd>A</kbd>–<kbd>D</kbd></span><span data-i18n="scOptDesc">Şıkkı işaretle</span></div>
+          <div class="sc-row"><span><kbd>Enter</kbd></span><span data-i18n="scNextQuizDesc">Kontrol et / Sonraki soru</span></div>
+          <div class="sc-row"><span><kbd>R</kbd></span><span data-i18n="scReplayDesc">Dictation sesini tekrar çal</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Bildirim Toast -->
 <div class="toast" id="toast"></div>
 
@@ -529,6 +598,7 @@
 <script src="./js/similarity.js"></script>
 <script src="./js/tts.js"></script>
 <script src="./js/importer.js"></script>
+<script src="./js/share.js"></script>
 <script src="./js/app.js"></script>
 
 </body>
