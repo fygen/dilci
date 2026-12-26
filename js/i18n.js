@@ -17,6 +17,10 @@
     tr: {
       appTitle: 'Dilci',
       appSubtitle: 'Çok dilli, çevrimdışı, aralıklı tekrar destekli kelime ve sınav çalışma platformu.',
+      wsAuzef: '🎓 AUZEF Yabancı Dil I',
+      wsStudio: '🌍 Dil Stüdyosu',
+      wsAuzefSub: 'Ünite 1–14 kelimeler, 70 resmi ünite sorusu, süreli deneme ve dilbilgisi özetleri.',
+      wsStudioSub: '22+ dilde özel desteler, çok sütunlu çalışma tabloları, web/URL/Bookmarklet içe aktarma ve paylaşım.',
       btnImport: 'İçe Aktar / Yeni Deste',
       btnAudioSettings: 'Ses Ayarı',
       btnInstall: 'Uygulamayı Kur',
@@ -271,6 +275,10 @@
     en: {
       appTitle: 'Dilci',
       appSubtitle: 'Multi-language, offline-first vocabulary & exam prep platform with spaced repetition.',
+      wsAuzef: '🎓 AUZEF English I',
+      wsStudio: '🌍 Language Studio',
+      wsAuzefSub: 'Units 1–14 vocabulary, 70 official exam questions, timed mocks & grammar summaries.',
+      wsStudioSub: 'Custom decks in 22+ languages, multi-column tables, web/URL/Bookmarklet import & sharing.',
       btnImport: 'Import / New Deck',
       btnAudioSettings: 'Audio',
       btnInstall: 'Install App',

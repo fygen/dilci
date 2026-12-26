@@ -1,7 +1,9 @@
 /**
- * sw.js - Dilci Offline Service Worker (GitHub Pages subpath ./ uyumlu)
+ * sw.js - Dilci Offline Service Worker v5 (Network-First + Offline Cache Fallback)
+ * Online iken her zaman uyumlu en güncel HTML/JS/CSS yükler (sürüm çakışması sıfır).
+ * Offline iken önbellekteki tam uygulamayı anında sunar.
  */
-const CACHE_NAME = 'dilci-shell-v4';
+const CACHE_NAME = 'dilci-shell-v5';
 const APP_SHELL = [
   './',
   './index.html',
@@ -20,6 +22,11 @@ const APP_SHELL = [
   './js/tts.js',
   './js/importer.js',
   './js/share.js',
+  './js/modules/table-classic.js',
+  './js/modules/table-dynamic.js',
+  './js/modules/flashcard-quiz.js',
+  './js/modules/auzef-exam-ui.js',
+  './js/modules/studio-import-ui.js',
   './js/app.js'
 ];
 
@@ -44,36 +51,26 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Only handle same-origin app assets; let external APIs (e.g., dictionaryapi.dev) pass through
   if (url.origin !== self.location.origin) return;
 
-  // Network-first with cache fallback for HTML navigations
-  if (req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html')) {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => caches.match(req).then((r) => r || caches.match('./index.html')))
-    );
-    return;
-  }
-
-  // Cache-first for static CSS/JS/icons
+  // Network-first with cache fallback for ALL same-origin app shell assets
   event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) return cached;
-      return fetch(req).then((res) => {
+    fetch(req)
+      .then((res) => {
         if (res && res.ok) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
         }
         return res;
-      });
-    })
+      })
+      .catch(() =>
+        caches.match(req).then((cached) => {
+          if (cached) return cached;
+          if (req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html')) {
+            return caches.match('./index.html');
+          }
+          return new Response('', { status: 503, statusText: 'Offline' });
+        })
+      )
   );
 });

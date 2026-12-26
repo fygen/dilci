@@ -22,12 +22,25 @@
     }
 
     return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+
+      const timer = setTimeout(() => {
+        useFallback = true;
+        done(null);
+      }, 2000);
+
       let req;
       try {
         req = indexedDB.open(DB_NAME, DB_VERSION);
       } catch (e) {
         useFallback = true;
-        resolve(null);
+        done(null);
         return;
       }
 
@@ -66,14 +79,28 @@
         }
       };
 
+      req.onblocked = () => {
+        useFallback = true;
+        done(null);
+      };
+
       req.onsuccess = (event) => {
-        dbInstance = event.target.result;
-        resolve(dbInstance);
+        const db = event.target.result;
+        db.onversionchange = () => {
+          try { db.close(); } catch (e) {}
+          dbInstance = null;
+        };
+        if (settled) {
+          try { db.close(); } catch (e) {}
+          return;
+        }
+        dbInstance = db;
+        done(dbInstance);
       };
 
       req.onerror = () => {
         useFallback = true;
-        resolve(null);
+        done(null);
       };
     });
   }
