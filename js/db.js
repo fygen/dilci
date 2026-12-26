@@ -6,8 +6,8 @@
   'use strict';
 
   const DB_NAME = 'dilci_platform_v1';
-  const DB_VERSION = 1;
-  const STORES = ['decks', 'words', 'progress', 'answers', 'examStats', 'audioCache', 'meta'];
+  const DB_VERSION = 2;
+  const STORES = ['decks', 'words', 'progress', 'answers', 'examStats', 'audioCache', 'meta', 'wordOverrides', 'deckOverrides', 'examSessions'];
 
   const FALLBACK_PREFIX = 'dilci_fb_';
   let dbInstance = null;
@@ -54,6 +54,15 @@
         }
         if (!db.objectStoreNames.contains('meta')) {
           db.createObjectStore('meta', { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains('wordOverrides')) {
+          db.createObjectStore('wordOverrides', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('deckOverrides')) {
+          db.createObjectStore('deckOverrides', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('examSessions')) {
+          db.createObjectStore('examSessions', { keyPath: 'id' });
         }
       };
 
@@ -347,13 +356,16 @@
   }
 
   async function exportBackup() {
-    const [decks, words, progress, answers, examStats, meta] = await Promise.all([
+    const [decks, words, progress, answers, examStats, meta, wordOverrides, deckOverrides, examSessions] = await Promise.all([
       getAll('decks'),
       getAll('words'),
       getAll('progress'),
       getAll('answers'),
       getAll('examStats'),
-      getAll('meta')
+      getAll('meta'),
+      getAll('wordOverrides'),
+      getAll('deckOverrides'),
+      getAll('examSessions')
     ]);
     return {
       schema: 'dilci-backup-v1',
@@ -363,7 +375,10 @@
       progress,
       answers,
       examStats,
-      meta
+      meta,
+      wordOverrides,
+      deckOverrides,
+      examSessions
     };
   }
 
@@ -377,6 +392,9 @@
     if (Array.isArray(data.answers)) await putMany('answers', data.answers);
     if (Array.isArray(data.examStats)) await putMany('examStats', data.examStats);
     if (Array.isArray(data.meta)) await putMany('meta', data.meta);
+    if (Array.isArray(data.wordOverrides)) await putMany('wordOverrides', data.wordOverrides);
+    if (Array.isArray(data.deckOverrides)) await putMany('deckOverrides', data.deckOverrides);
+    if (Array.isArray(data.examSessions)) await putMany('examSessions', data.examSessions);
     return true;
   }
 

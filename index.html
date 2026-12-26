@@ -46,8 +46,15 @@
             </div>
             <label class="checkbox-row">
               <input type="checkbox" id="onlineAudioToggle" checked>
-              <span data-i18n="audioOnlineLabel">Online iken gerçek sözlük sesi indir ve önbelleğe al (EN)</span>
+              <span data-i18n="audioOnlineLabel">Online iken gerçek sözlük telaffuzu indir &amp; önbellekle (Çok Dilli)</span>
             </label>
+            <div class="audio-prefetch-box">
+              <div style="display: flex; gap: 6px; align-items: center;">
+                <button type="button" class="btn btn-xs btn-primary" id="btnPrefetchAudio" onclick="window.app.startAudioPrefetch()">📥 <span data-i18n="audioPrefetchBtn">Kapsam Seslerini Offline İndir</span></button>
+                <button type="button" class="btn btn-xs btn-danger hidden" id="btnCancelPrefetch" onclick="window.app.cancelAudioPrefetch()" data-i18n="audioPrefetchCancel">Durdur</button>
+              </div>
+              <div class="prefetch-status hidden" id="audioPrefetchStatus"></div>
+            </div>
             <div class="audio-cache-row">
               <span><span data-i18n="audioCacheInfo">Önbellekteki ses dosyası:</span> <strong id="audioCacheCount">0</strong></span>
               <button type="button" class="btn btn-xs" onclick="window.app.clearAudioCache()" data-i18n="audioClearCache">Temizle</button>
@@ -123,10 +130,17 @@
           <option value="due" data-i18n="statusDue">Bugün Tekrar</option>
           <option value="learning" data-i18n="statusLearning">Tekrar Edilecek</option>
           <option value="mastered" data-i18n="statusMastered">Ezberlendi</option>
+          <option value="favorites" data-i18n="statusFavorites">⭐ Favoriler</option>
         </select>
         <select id="categoryFilterSelect" class="select-input select-sm" onchange="window.app.onTableFilterChange()">
           <option value="all" data-i18n="categoryAll">Tüm Kategoriler</option>
         </select>
+        <button type="button" class="btn btn-sm" onclick="window.app.openWordModal()">
+          ➕ <span data-i18n="btnAddWord">Tek Kelime</span>
+        </button>
+        <button type="button" class="btn btn-sm" onclick="window.app.openColumnsModal()">
+          ⚙️ <span data-i18n="btnColumns">Sütunlar</span>
+        </button>
         <button type="button" class="btn btn-sm" id="btnToggleMeanings" onclick="window.app.toggleAllMeanings()">
           👁️ <span id="txtMeaningToggle">Cevapları Göster</span>
         </button>
@@ -146,14 +160,14 @@
 
     <div class="table-container">
       <table class="oe-blog" id="vocabTable">
-        <thead>
+        <thead id="vocabTableHead">
           <tr>
             <th class="col-no" data-i18n="thNo">No</th>
             <th class="col-status-dot" data-i18n="thStatus">Durum</th>
+            <th class="col-star">⭐</th>
             <th class="col-unit" data-i18n="thUnit">Ünite / Kat.</th>
             <th class="col-word" id="thPrompt">Hedef Kelime</th>
-            <th class="col-input" data-i18n="thInput">Cevabınız</th>
-            <th class="col-meaning" id="thAnswer">Doğru Anlam</th>
+            <th class="col-input" id="thAnswer">Doğru Anlam</th>
             <th class="col-example" id="thExample" data-i18n="thExample">Örnek Kullanım</th>
             <th class="col-actions" data-i18n="thActions">İşlem</th>
           </tr>
@@ -174,6 +188,7 @@
           <button type="button" class="btn btn-sm" data-fc-filter="due" onclick="window.app.initFlashcards('due')" data-i18n="fcDue">Bugün Tekrar</button>
           <button type="button" class="btn btn-sm" data-fc-filter="learning" onclick="window.app.initFlashcards('learning')" data-i18n="fcLearning">Tekrar Listesi</button>
           <button type="button" class="btn btn-sm" data-fc-filter="new" onclick="window.app.initFlashcards('new')" data-i18n="fcNew">Yeni</button>
+          <button type="button" class="btn btn-sm" data-fc-filter="favorites" onclick="window.app.initFlashcards('favorites')" data-i18n="fcFavorites">⭐ Favoriler</button>
         </div>
         <div class="fc-meta-right">
           <button type="button" class="btn btn-sm" onclick="window.app.shuffleFlashcards()">🔀 <span data-i18n="fcShuffle">Karıştır</span></button>
@@ -187,9 +202,11 @@
       </div>
 
       <div class="card-scene" id="fcScene" onclick="window.app.flipFlashcard()">
+        <div class="fc-swipe-overlay" id="fcSwipeOverlay"></div>
         <div class="flashcard" id="fcCard">
           <div class="card-face card-front">
             <span class="badge-pill fc-badge" id="fcStatusBadge">Yeni</span>
+            <button type="button" class="star-btn fc-fav-btn" id="fcFavBtn" title="Favorite" onclick="event.stopPropagation(); window.app.toggleFlashcardFavorite()">☆</button>
             <span class="fc-unit-badge" id="fcUnitBadge"></span>
             <div class="fc-word" id="fcFrontText">Word</div>
             <button type="button" class="fc-listen-btn" id="fcListenFrontBtn" onclick="event.stopPropagation(); window.app.speakCurrentFlashcard('front')">
@@ -201,8 +218,10 @@
           <div class="card-face card-back">
             <span class="fc-unit-badge" id="fcBackUnitBadge"></span>
             <div class="fc-meaning" id="fcBackText">Türkçe Anlamı</div>
+            <div class="fc-extra-list hidden" id="fcExtraFields"></div>
             <div class="fc-example" id="fcExample"></div>
-            <button type="button" class="fc-listen-btn" style="margin-top: 14px;" onclick="event.stopPropagation(); window.app.speakCurrentFlashcard('target')">
+            <div class="fc-note-box hidden" id="fcNoteBox"></div>
+            <button type="button" class="fc-listen-btn" style="margin-top: 12px;" onclick="event.stopPropagation(); window.app.speakCurrentFlashcard('target')">
               🔊 <span data-i18n="fcListen">Telaffuz Et</span>
             </button>
           </div>
@@ -224,6 +243,7 @@
         </div>
         <button type="button" class="btn" onclick="window.app.nextFlashcard()"><span data-i18n="fcNext">Sonraki</span> ➡️</button>
       </div>
+      <div class="fc-swipe-hint" data-i18n="fcSwipeHint">Kaydır: Sağa ✅ Biliyorum • Sola ❌ Bilmedim • Yukarı 🤔 Zor</div>
     </div>
   </section>
 
@@ -249,6 +269,7 @@
             <option value="weak" data-i18n="quizFocusWeak">Zayıf &amp; Tekrar</option>
             <option value="due" data-i18n="quizFocusDue">Bugün Tekrar</option>
             <option value="new" data-i18n="quizFocusNew">Yeni Kelimeler</option>
+            <option value="favorites" data-i18n="quizFocusFavorites">⭐ Favoriler</option>
           </select>
         </label>
         <label class="inline-field">
@@ -323,6 +344,10 @@
           <h2 data-i18n="examTitle">AUZEF Resmi Ünite Sınavları (70 Soru)</h2>
           <span class="badge-pill badge-mastered" id="examOverallBadge">0 / 70</span>
         </div>
+        <div class="exam-style-bar">
+          <button type="button" class="btn btn-xs active-pill" id="btnExamPractice" onclick="window.app.setExamStyle('practice')" data-i18n="examStylePractice">📖 Pratik Modu (Anlık)</button>
+          <button type="button" class="btn btn-xs" id="btnExamMock" onclick="window.app.setExamStyle('mock')" data-i18n="examStyleMock">⏱️ Gerçek Sınav Modu (Süreli)</button>
+        </div>
         <div class="exam-modes">
           <button type="button" class="btn btn-sm btn-primary" onclick="window.app.startExam('unit')" data-i18n="examUnitBtn">Ünite Testi (5 Soru)</button>
           <button type="button" class="btn btn-sm" onclick="window.app.startExam('vize')" data-i18n="examVizeBtn">Vize Denemesi (Ü1–7, 20 Soru)</button>
@@ -336,15 +361,18 @@
         <div class="quiz-header">
           <span class="muted-strong" id="examCounter">Soru 1 / 5</span>
           <span class="quiz-unit-tag" id="examUnitTag">Ünite 1</span>
+          <span class="exam-timer-badge hidden" id="examTimerBadge">⏱️ 30:00</span>
           <span class="quiz-score-badge" id="examScore">Skor: 0</span>
         </div>
+
+        <div id="examPalette" class="exam-palette hidden"></div>
 
         <div class="exam-question-stem" id="examQuestionText"></div>
         <div class="exam-question-prompt" id="examPromptTr"></div>
 
         <div class="exam-options" id="examOptions"></div>
 
-        <div class="exam-hint-wrap">
+        <div class="exam-hint-wrap" id="examHintWrap">
           <button type="button" class="btn btn-xs" onclick="window.app.toggleExamGrammarHint()">
             📖 <span data-i18n="examGrammarHint">Dilbilgisi İpucunu Göster</span>
           </button>
@@ -354,6 +382,11 @@
         <div class="quiz-feedback" id="examFeedback"></div>
         <div class="exam-nav-row">
           <button type="button" class="btn btn-primary hidden" id="examNextBtn" onclick="window.app.nextExamQuestion()" data-i18n="quizNext">Sonraki Soru</button>
+          <div class="button-row-center hidden" id="examMockNav">
+            <button type="button" class="btn btn-sm" onclick="window.app.prevExamQuestion()" data-i18n="examPrevBtn">⬅️ Önceki</button>
+            <button type="button" class="btn btn-sm" onclick="window.app.nextExamQuestion()" data-i18n="quizNext">Sonraki Soru</button>
+            <button type="button" class="btn btn-sm btn-success" onclick="window.app.submitMockExam(false)" data-i18n="examSubmitBtn">🏁 Sınavı Bitir</button>
+          </div>
         </div>
       </div>
 
@@ -363,10 +396,19 @@
         <p class="muted" id="examFinalDetail" style="margin-bottom: 16px;"></p>
         <h3 style="font-size: 0.95rem; margin-bottom: 10px;" data-i18n="examBreakdown">Ünite Bazlı Kırılım</h3>
         <div id="examBreakdown" class="breakdown-grid"></div>
+        <div id="examReviewWrap" class="hidden" style="margin-top: 18px; text-align: left;">
+          <h3 style="font-size: 0.95rem; margin-bottom: 8px;" data-i18n="examReviewTitle">Soru İncelemesi (Yanlış &amp; Boş)</h3>
+          <div id="examReviewList" class="exam-review-list"></div>
+        </div>
         <div class="button-row-center" style="margin-top: 18px;">
           <button type="button" class="btn btn-danger hidden" id="examRetryWrongBtn" onclick="window.app.startExam('wrong')" data-i18n="examWrongBtn">Yanlışlarımı Tekrar Çöz</button>
           <button type="button" class="btn btn-primary" onclick="window.app.startExam('vize')" data-i18n="examVizeBtn">Vize Denemesi (Ü1–7, 20 Soru)</button>
         </div>
+      </div>
+
+      <div class="panel-card" style="margin-top: 14px;">
+        <h3 style="font-size: 0.95rem; margin-bottom: 10px;" data-i18n="examHistoryTitle">Son Sınav Denemeleri</h3>
+        <div id="examHistoryList" class="exam-history-list"></div>
       </div>
     </div>
   </section>
@@ -413,6 +455,13 @@
         <h3 data-i18n="statsStreak">Günlük Seri</h3>
         <div class="stat-number" id="statStreak">0</div>
       </div>
+    </div>
+
+    <div class="panel-card" id="weakUnitsSection" style="margin-bottom: 16px;">
+      <div class="panel-header-inline">
+        <h3 data-i18n="statsRecommendTitle">🎯 Önerilen Çalışma (En Zayıf Üniteler)</h3>
+      </div>
+      <div id="weakUnitsGrid" class="weak-units-grid"></div>
     </div>
 
     <div class="panel-card" id="unitMasterySection" style="margin-bottom: 18px;">
@@ -520,18 +569,21 @@
       <div id="importPreviewSection" class="preview-section hidden">
         <div class="preview-header">
           <span><strong data-i18n="modalPreviewTitle">Önizleme</strong>: <span id="previewMeta"></span></span>
-          <button type="button" class="btn btn-xs" onclick="window.app.swapImportPreview()">⇄ <span data-i18n="modalSwapCols">Kelime / Anlam Yer Değiştir</span></button>
+          <div class="button-group">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="importHasHeader" onchange="window.app.onImportOptionChange()">
+              <span data-i18n="importHasHeader">İlk satır başlık (atla)</span>
+            </label>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="importDedupe" checked onchange="window.app.onImportOptionChange()">
+              <span data-i18n="importDedupe">Yinelenenleri atla</span>
+            </label>
+            <button type="button" class="btn btn-xs" onclick="window.app.swapImportPreview()">⇄ <span data-i18n="modalSwapCols">Yer Değiştir</span></button>
+          </div>
         </div>
         <div class="preview-table-wrap">
           <table class="preview-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th data-i18n="thPromptTarget">Kelime</th>
-                <th data-i18n="thPromptNative">Anlam</th>
-                <th data-i18n="thExample">Örnek</th>
-              </tr>
-            </thead>
+            <thead id="importPreviewHead"></thead>
             <tbody id="importPreviewBody"></tbody>
           </table>
         </div>
@@ -582,6 +634,96 @@
     </div>
   </div>
 </div>
+
+<!-- ======================================================================== -->
+<!-- SÜTUN AYARLARI MODALI                                                    -->
+<!-- ======================================================================== -->
+<div class="modal-backdrop" id="columnsModal" onclick="if(event.target === this) window.app.closeColumnsModal()">
+  <div class="modal modal-lg">
+    <div class="modal-header">
+      <h2>⚙️ <span data-i18n="columnsModalTitle">Sütun Ayarları</span></h2>
+      <button type="button" class="modal-close" onclick="window.app.closeColumnsModal()">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div id="colConfigList" class="col-config-list"></div>
+      <div style="margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap;">
+        <button type="button" class="btn btn-sm" onclick="window.app.addDraftColumn()" data-i18n="colAddBtn">+ Yeni Sütun Ekle</button>
+        <button type="button" class="btn btn-sm btn-danger" onclick="window.app.resetDeckColumns()" data-i18n="colResetBtn">Varsayılana Sıfırla</button>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="window.app.closeColumnsModal()" data-i18n="modalCancel">İptal</button>
+      <button type="button" class="btn btn-primary" onclick="window.app.saveDeckColumns()" data-i18n="colSaveBtn">Sütunları Kaydet</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======================================================================== -->
+<!-- KELİME DÜZENLE / TEK KELİME EKLE MODALI                                  -->
+<!-- ======================================================================== -->
+<div class="modal-backdrop" id="wordModal" onclick="if(event.target === this) window.app.closeWordModal()">
+  <div class="modal">
+    <div class="modal-header">
+      <h2 id="wordModalTitle">✏️ Kelimeyi Düzenle</h2>
+      <button type="button" class="modal-close" onclick="window.app.closeWordModal()">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-grid-2">
+        <div class="form-row">
+          <label for="wmWord" data-i18n="wordFieldWord">Hedef Kelime</label>
+          <input type="text" id="wmWord" class="text-input">
+        </div>
+        <div class="form-row">
+          <label for="wmMeaning" data-i18n="wordFieldMeaning">Anlam</label>
+          <input type="text" id="wmMeaning" class="text-input">
+        </div>
+      </div>
+      <div class="form-row">
+        <label for="wmExample" data-i18n="wordFieldExample">Örnek Cümle</label>
+        <input type="text" id="wmExample" class="text-input">
+      </div>
+      <div class="form-grid-2">
+        <div class="form-row">
+          <label for="wmCategory" data-i18n="wordFieldCategory">Kategori</label>
+          <input type="text" id="wmCategory" class="text-input">
+        </div>
+        <div class="form-row">
+          <label for="wmUnit" data-i18n="wordFieldUnit">Ünite No</label>
+          <input type="number" id="wmUnit" class="text-input" min="0" value="0">
+        </div>
+      </div>
+      <div id="wordCustomFields"></div>
+      <div class="form-row">
+        <label for="wmNote" data-i18n="wordFieldNote">💡 Kişisel İpucu / Not (Mnemonik)</label>
+        <textarea id="wmNote" class="bulk-textarea" style="height: 76px;"></textarea>
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" id="wmFavorite">
+        <span data-i18n="wordFieldFavorite">⭐ Favorilere ekle</span>
+      </label>
+    </div>
+    <div class="modal-footer" style="justify-content: space-between;">
+      <div class="button-group">
+        <button type="button" class="btn btn-sm btn-danger hidden" id="btnWordDelete" onclick="window.app.deleteEditingWord()" data-i18n="wordDeleteBtn">Sil</button>
+        <button type="button" class="btn btn-sm hidden" id="btnWordResetOverride" onclick="window.app.resetEditingWordOverride()" data-i18n="wordResetOverride">Varsayılana Sıfırla</button>
+      </div>
+      <div class="button-group">
+        <button type="button" class="btn" onclick="window.app.closeWordModal()" data-i18n="modalCancel">İptal</button>
+        <button type="button" class="btn btn-primary" onclick="window.app.saveWordModal()" data-i18n="modalSave">Kaydet</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Sabit Mobil Alt Navigasyon Barı -->
+<nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Mobile Navigation">
+  <button type="button" class="mob-nav-btn active" data-tab="table" onclick="window.app.switchTab('table')"><span>📋</span><small data-i18n="navShortTable">Tablo</small></button>
+  <button type="button" class="mob-nav-btn" data-tab="flashcard" onclick="window.app.switchTab('flashcard')"><span>🎴</span><small data-i18n="navShortCards">Kart</small></button>
+  <button type="button" class="mob-nav-btn" data-tab="quiz" onclick="window.app.switchTab('quiz')"><span>🎯</span><small data-i18n="navShortQuiz">Quiz</small></button>
+  <button type="button" class="mob-nav-btn" data-tab="exam" id="mobTabBtnExam" onclick="window.app.switchTab('exam')"><span>📝</span><small data-i18n="navShortExam">Sınav</small></button>
+  <button type="button" class="mob-nav-btn" data-tab="grammar" id="mobTabBtnGrammar" onclick="window.app.switchTab('grammar')"><span>📖</span><small data-i18n="navShortGrammar">Gramer</small></button>
+  <button type="button" class="mob-nav-btn" data-tab="stats" onclick="window.app.switchTab('stats')"><span>📊</span><small data-i18n="navShortStats">İstat.</small></button>
+</nav>
 
 <!-- Bildirim Toast -->
 <div class="toast" id="toast"></div>

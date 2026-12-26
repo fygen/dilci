@@ -46,10 +46,21 @@
 
     customDecks: [],
     customWords: [],
+    wordOverridesMap: {}, // wordId -> override object
+    deckOverridesMap: {}, // deckId -> { id, columns }
     progressMap: {}, // wordId -> progress object
-    answersMap: {},  // `${wordId}:${dir}` -> string
+    answersMap: {},  // `${wordId}:col:${key}` or legacy `${wordId}:${dir}` -> string
     examStatsMap: {}, // questionId -> stats object
+    examSessions: [], // recent completed mock/practice sessions
+    examStyle: 'practice', // 'practice' | 'mock'
     dailyActivity: null,
+    prefetchController: null,
+    suppressFlipUntil: 0,
+
+    importGrid: null, // { format, hasHeader, headers, rawRows, columnConfigs, excludedRows: Set }
+    draftColumns: [],
+    editingWordId: null,
+    editingWordIsBuiltIn: false,
 
     flashcard: {
       filter: 'all',
@@ -70,12 +81,18 @@
 
     exam: {
       mode: 'unit',
+      style: 'practice',
       questions: [],
       index: 0,
       score: 0,
       answered: false,
+      userAnswers: {},
       results: [], // { question, correct }
-      wrongIds: []
+      wrongIds: [],
+      startedAt: null,
+      durationLimitSec: 0,
+      remainingSec: 0,
+      timerId: null
     },
 
     importPreviewRows: [],
@@ -106,16 +123,24 @@
     window.TTS.configure({ rate: Number(ttsRate) || 0.9, onlineAudio: onlineAudio !== false, voicesByLang: voicesByLang || {} });
 
     // Load data stores
-    const [decks, words, progressList, answerList, examList] = await Promise.all([
+    const [decks, words, progressList, answerList, examList, wordOvList, deckOvList, sessionList] = await Promise.all([
       window.DilciDB.getAll('decks'),
       window.DilciDB.getAll('words'),
       window.DilciDB.getAll('progress'),
       window.DilciDB.getAll('answers'),
-      window.DilciDB.getAll('examStats')
+      window.DilciDB.getAll('examStats'),
+      window.DilciDB.getAll('wordOverrides'),
+      window.DilciDB.getAll('deckOverrides'),
+      window.DilciDB.getAll('examSessions')
     ]);
 
     state.customDecks = decks || [];
     state.customWords = words || [];
+    state.wordOverridesMap = {};
+    (wordOvList || []).forEach(o => { state.wordOverridesMap[o.id] = o; });
+    state.deckOverridesMap = {};
+    (deckOvList || []).forEach(o => { state.deckOverridesMap[o.id] = o; });
+    state.examSessions = (sessionList || []).sort((a, b) => (b.finishedAt || 0) - (a.finishedAt || 0));
     state.progressMap = {};
     (progressList || []).forEach(p => { state.progressMap[p.wordId] = p; });
     state.answersMap = {};
@@ -144,6 +169,7 @@
     refreshAudioCacheCount();
 
     setupEventListeners();
+    setupFlashcardSwipe();
     registerServiceWorker();
 
     renderSelectors();
@@ -188,19 +214,61 @@
     return getAllDecks().find(d => d.id === deckId) || BUILT_IN_DECKS[0];
   }
 
+  function applyWordOverride(item) {
+    const ov = state.wordOverridesMap[item.id];
+    if (!ov) return item;
+    if (ov.deleted) return null;
+    return Object.assign({}, item, ov, {
+      extra: Object.assign({}, item.extra || {}, ov.extra || {})
+    });
+  }
+
   function getWordsForDeckId(deckId) {
+    let raw = [];
     if (deckId === 'auzef-yd1') {
       const custom = state.customWords.filter(w => w.deckId === 'auzef-yd1');
-      return [...(window.AUZEF_WORDS || []), ...custom];
-    }
-    if (deckId === 'core-100') {
+      raw = [...(window.AUZEF_WORDS || []), ...custom];
+    } else if (deckId === 'core-100') {
       const custom = state.customWords.filter(w => w.deckId === 'core-100');
-      return [...(window.INITIAL_WORDS || []), ...custom];
+      raw = [...(window.INITIAL_WORDS || []), ...custom];
+    } else if (deckId === 'all') {
+      raw = [...(window.AUZEF_WORDS || []), ...(window.INITIAL_WORDS || []), ...state.customWords];
+    } else {
+      raw = state.customWords.filter(w => w.deckId === deckId);
     }
-    if (deckId === 'all') {
-      return [...(window.AUZEF_WORDS || []), ...(window.INITIAL_WORDS || []), ...state.customWords];
-    }
-    return state.customWords.filter(w => w.deckId === deckId);
+    return raw.map(applyWordOverride).filter(Boolean);
+  }
+
+  function getDefaultColumns(direction) {
+    const isT2N = direction === 't2n';
+    return [
+      { key: 'word', label: window.I18N.t('thPromptTarget'), mode: isT2N ? 'visible' : 'verify', speak: true, lang: 'target' },
+      { key: 'meaning', label: window.I18N.t('thAnswerNative'), mode: isT2N ? 'verify' : 'visible', speak: false, lang: 'native' },
+      { key: 'example', label: window.I18N.t('thExample'), mode: 'hidden', speak: false, lang: 'target' }
+    ];
+  }
+
+  function getActiveDeckColumns() {
+    if (state.activeDeckId === 'all') return getDefaultColumns(state.direction);
+    const deck = getDeckById(state.activeDeckId);
+    const ov = state.deckOverridesMap[deck.id];
+    if (ov && Array.isArray(ov.columns) && ov.columns.length > 0) return ov.columns;
+    if (Array.isArray(deck.columns) && deck.columns.length > 0) return deck.columns;
+    return getDefaultColumns(state.direction);
+  }
+
+  function getItemColumnValue(item, colKey) {
+    if (!item) return '';
+    if (colKey.startsWith('col_')) return (item.extra && item.extra[colKey]) || '';
+    return item[colKey] != null ? String(item[colKey]) : '';
+  }
+
+  function getColAnswer(wordId, colKey) {
+    const newKey = `${wordId}:col:${colKey}`;
+    if (state.answersMap[newKey] !== undefined) return state.answersMap[newKey];
+    if (colKey === 'meaning' && state.answersMap[`${wordId}:t2n`] !== undefined) return state.answersMap[`${wordId}:t2n`];
+    if (colKey === 'word' && state.answersMap[`${wordId}:n2t`] !== undefined) return state.answersMap[`${wordId}:n2t`];
+    return '';
   }
 
   function getActiveLangMeta() {
@@ -323,12 +391,11 @@
       importTa.addEventListener('paste', (e) => {
         const html = e.clipboardData ? e.clipboardData.getData('text/html') : '';
         if (html && /<table/i.test(html)) {
-          const parsed = window.Importer.parseHtmlTable(html);
-          if (parsed.rows.length > 0) {
+          const grid = window.Importer.parseRawGrid('', html);
+          if (grid.rawRows.length > 0) {
             e.preventDefault();
-            const tsv = parsed.rows.map(r => [r.word, r.meaning, r.example].filter((v, idx) => idx < 2 || v).join('\t')).join('\n');
-            importTa.value = tsv;
-            setImportPreview(parsed.format, parsed.rows, parsed.skipped);
+            importTa.value = grid.rawRows.map(r => r.join('\t')).join('\n');
+            loadImportGrid(grid);
             return;
           }
         }
@@ -367,6 +434,8 @@
       if (e.key === 'Escape') {
         closeImportModal();
         closeShortcutsModal();
+        closeColumnsModal();
+        closeWordModal();
         const pop = document.getElementById('audioPopover');
         if (pop) pop.classList.remove('open');
         return;
@@ -375,6 +444,8 @@
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
       if (document.getElementById('importModal').classList.contains('active')) return;
       if (document.getElementById('shortcutsModal').classList.contains('active')) return;
+      if (document.getElementById('columnsModal').classList.contains('active')) return;
+      if (document.getElementById('wordModal').classList.contains('active')) return;
 
       if (e.key === '?' || (e.shiftKey && e.key === '/')) {
         e.preventDefault();
@@ -422,8 +493,12 @@
     const show = hasExamPack();
     const examBtn = document.getElementById('tabBtnExam');
     const gramBtn = document.getElementById('tabBtnGrammar');
+    const mobExamBtn = document.getElementById('mobTabBtnExam');
+    const mobGramBtn = document.getElementById('mobTabBtnGrammar');
     if (examBtn) examBtn.classList.toggle('hidden', !show);
     if (gramBtn) gramBtn.classList.toggle('hidden', !show);
+    if (mobExamBtn) mobExamBtn.classList.toggle('hidden', !show);
+    if (mobGramBtn) mobGramBtn.classList.toggle('hidden', !show);
     if (!show && (state.activeTab === 'exam' || state.activeTab === 'grammar')) {
       switchTab('table');
     }
@@ -431,7 +506,7 @@
 
   function switchTab(tabName) {
     state.activeTab = tabName;
-    document.querySelectorAll('.tab-btn').forEach(btn => {
+    document.querySelectorAll('.tab-btn, .mob-nav-btn').forEach(btn => {
       btn.classList.toggle('active', btn.getAttribute('data-tab') === tabName);
     });
     document.querySelectorAll('.tab-content').forEach(c => {
@@ -601,6 +676,50 @@
     showToast(window.I18N.t('toastSaved'));
   }
 
+  async function startAudioPrefetch() {
+    if (state.prefetchController) return;
+    const words = getScopedWords();
+    const { target } = getActiveLangMeta();
+    const btnStart = document.getElementById('btnPrefetchAudio');
+    const btnCancel = document.getElementById('btnCancelPrefetch');
+    const statusEl = document.getElementById('audioPrefetchStatus');
+
+    state.prefetchController = new AbortController();
+    if (btnStart) btnStart.disabled = true;
+    if (btnCancel) btnCancel.classList.remove('hidden');
+    if (statusEl) {
+      statusEl.classList.remove('hidden');
+      statusEl.textContent = `0 / ${words.length}…`;
+    }
+
+    try {
+      const res = await window.TTS.prefetchWords(words, target.code, {
+        signal: state.prefetchController.signal,
+        onProgress: (p) => {
+          if (statusEl) {
+            statusEl.textContent = `${p.done} / ${p.total} • +${p.fetched} • ⚡${p.cached}`;
+          }
+        }
+      });
+      await refreshAudioCacheCount();
+      if (statusEl) {
+        statusEl.textContent = window.I18N.t('audioPrefetchDone', { fetched: res.fetched, cached: res.cached });
+      }
+      showToast(window.I18N.t('audioPrefetchDone', { fetched: res.fetched, cached: res.cached }));
+    } finally {
+      state.prefetchController = null;
+      if (btnStart) btnStart.disabled = false;
+      if (btnCancel) btnCancel.classList.add('hidden');
+    }
+  }
+
+  function cancelAudioPrefetch() {
+    if (state.prefetchController) {
+      state.prefetchController.abort();
+      state.prefetchController = null;
+    }
+  }
+
   function testAudio() {
     const { target } = getActiveLangMeta();
     const sample = {
@@ -665,11 +784,13 @@
     const q = (state.searchQuery || '').toLowerCase().trim();
     return getScopedWords().filter(item => {
       const prog = getProgress(item.id);
+      if (state.statusFilter === 'favorites' && !item.favorite) return false;
       if (state.statusFilter === 'due' && !window.SRS.isDue(prog)) return false;
-      if (state.statusFilter !== 'all' && state.statusFilter !== 'due' && prog.status !== state.statusFilter) return false;
+      if (state.statusFilter !== 'all' && state.statusFilter !== 'due' && state.statusFilter !== 'favorites' && prog.status !== state.statusFilter) return false;
       if (state.categoryFilter !== 'all' && (item.category || '') !== state.categoryFilter) return false;
       if (q) {
-        const hay = `${item.word} ${item.meaning} ${item.example || ''} ${item.category || ''}`.toLowerCase();
+        const extraStr = item.extra ? Object.values(item.extra).join(' ') : '';
+        const hay = `${item.word} ${item.meaning} ${item.example || ''} ${item.category || ''} ${item.note || ''} ${extraStr}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -677,114 +798,132 @@
   }
 
   function renderTable() {
+    const thead = document.getElementById('vocabTableHead');
     const tbody = document.getElementById('vocabTableBody');
-    if (!tbody) return;
+    if (!tbody || !thead) return;
+
+    const cols = getActiveDeckColumns();
     const rows = getFilteredTableWords();
     const { target, native } = getActiveLangMeta();
-    const isT2N = state.direction === 't2n';
+    const showUnitCol = state.activeDeckId === 'auzef-yd1' || state.activeDeckId === 'all' ||
+      getWordsForDeckId(state.activeDeckId).some(w => (w.unit || 0) > 0 || Boolean(w.category));
 
+    // Render dynamic header
+    thead.innerHTML = `<tr>
+      <th class="col-no">${escapeHtml(window.I18N.t('thNo'))}</th>
+      <th class="col-status-dot">${escapeHtml(window.I18N.t('thStatus'))}</th>
+      <th class="col-star">⭐</th>
+      ${showUnitCol ? `<th class="col-unit">${escapeHtml(window.I18N.t('thUnit'))}</th>` : ''}
+      ${cols.map(c => `<th class="${c.mode === 'verify' ? 'col-input' : (c.key === 'example' ? 'col-example' : 'col-word')}">${escapeHtml(c.label)}${c.mode === 'verify' ? ' ✍️' : (c.mode === 'hidden' ? ' 🙈' : '')}</th>`).join('')}
+      <th class="col-actions">${escapeHtml(window.I18N.t('thActions'))}</th>
+    </tr>`;
+
+    const colSpan = 4 + (showUnitCol ? 1 : 0) + cols.length;
     if (rows.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:32px;color:var(--text-muted);">${escapeHtml(window.I18N.t('emptyTable'))}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="${colSpan}" style="text-align:center;padding:32px;color:var(--text-muted);">${escapeHtml(window.I18N.t('emptyTable'))}</td></tr>`;
       return;
     }
 
-    const html = rows.map((item, idx) => {
+    tbody.innerHTML = rows.map((item, idx) => {
       const prog = getProgress(item.id);
-      const ansKey = `${item.id}:${state.direction}`;
-      const ans = state.answersMap[ansKey] || '';
       const revealed = state.revealedRows.has(item.id);
-      const answerMaskCls = (!state.isMeaningsVisible && !revealed) ? 'cell-masked' : 'cell-revealed';
-      const exampleMaskCls = (!state.isExamplesVisible && !revealed) ? 'cell-masked' : 'cell-revealed';
-
-      const promptText = isT2N ? item.word : item.meaning;
-      const answerText = isT2N ? item.meaning : item.word;
-      const promptDir = isT2N ? target.dir : native.dir;
-      const answerDir = isT2N ? native.dir : target.dir;
-      const placeholder = isT2N ? window.I18N.t('inputPlaceholderTr') : window.I18N.t('inputPlaceholderTarget');
-
-      let simClass = '';
-      let scoreBadge = '';
-      if (ans.trim().length > 0) {
-        const sim = evaluateAnswer(ans, item, state.direction);
-        if (sim.level !== 'none') {
-          simClass = sim.colorClass;
-          scoreBadge = `<span class="sim-score-badge ${sim.colorClass} show">%${sim.score}</span>`;
-        }
-      }
-
+      const safeId = escapeAttr(item.id);
       const unitBadge = item.unit
         ? `<span class="unit-tag">${window.I18N.t('scopeUnitPrefix').charAt(0)}${item.unit}</span>`
         : `<span class="unit-tag">—</span>`;
       const catText = item.category ? `<span class="cat-sub">${escapeHtml(item.category)}</span>` : '';
-      const safeId = escapeAttr(item.id);
+
+      const dynamicCells = cols.map(c => {
+        const val = getItemColumnValue(item, c.key);
+        const dir = c.lang === 'native' ? native.dir : target.dir;
+        const langCode = c.lang === 'native' ? native.code : target.code;
+        const safeKey = escapeAttr(c.key);
+        const speakBtn = (c.speak && val)
+          ? `<button type="button" class="btn-audio" title="Listen" onclick="window.app.speakText('${escapeJsAttr(val)}', '${escapeAttr(langCode)}')">🔊</button>`
+          : '';
+
+        if (c.mode === 'visible') {
+          const noteHtml = (c.key === 'word' && item.note)
+            ? `<span class="note-indicator" title="${escapeAttr(item.note)}">💡 ${escapeHtml(item.note)}</span>`
+            : '';
+          return `<td class="col-word" dir="${dir}"><div class="word-cell"><span>${escapeHtml(val)}</span>${speakBtn}</div>${noteHtml}</td>`;
+        }
+
+        if (c.mode === 'verify') {
+          const ans = getColAnswer(item.id, c.key);
+          let simClass = '';
+          let scoreBadge = '';
+          if (ans.trim().length > 0) {
+            const sim = evaluateColumnValue(ans, val, c.lang);
+            if (sim.level !== 'none') {
+              simClass = sim.colorClass;
+              scoreBadge = `<span class="sim-score-badge ${sim.colorClass} show">%${sim.score}</span>`;
+            }
+          }
+          const maskCls = (!state.isMeaningsVisible && !revealed) ? 'cell-masked' : 'cell-revealed';
+          const ph = c.lang === 'native' ? window.I18N.t('inputPlaceholderTr') : window.I18N.t('inputPlaceholderTarget');
+          return `<td class="col-input">
+            <div class="verify-cell">
+              <div class="input-wrapper">
+                <input type="text" class="student-input ${simClass}" data-id="${safeId}" data-col="${safeKey}" dir="${dir}"
+                  value="${escapeAttr(ans)}" placeholder="${escapeAttr(ph)}"
+                  oninput="window.app.onTableColInput(this, '${safeId}', '${safeKey}', '${escapeAttr(c.lang)}')"
+                  onkeydown="window.app.onInputKeydown(event, '${safeKey}')">
+                ${scoreBadge}
+              </div>
+              <div class="verify-answer-peek ${maskCls}" data-cell="meaning" dir="${dir}" onclick="window.app.toggleRowPeek('${safeId}')">${escapeHtml(val)}${speakBtn}</div>
+            </div>
+          </td>`;
+        }
+
+        // hidden (blur)
+        const isEx = c.key === 'example';
+        const isVisibleGlobally = isEx ? state.isExamplesVisible : state.isMeaningsVisible;
+        const maskCls = (!isVisibleGlobally && !revealed) ? 'cell-masked' : 'cell-revealed';
+        return `<td class="${isEx ? 'col-example' : 'col-meaning'} ${maskCls}" data-cell="${isEx ? 'example' : 'meaning'}" dir="${dir}" onclick="window.app.toggleRowPeek('${safeId}')">${escapeHtml(val)}${speakBtn}</td>`;
+      }).join('');
 
       return `
         <tr data-id="${safeId}">
           <td class="col-no">${idx + 1}</td>
-          <td class="col-status-dot">
-            <span class="status-dot dot-${prog.status}" title="${escapeAttr(getStatusLabel(prog.status))}"></span>
-          </td>
-          <td class="col-unit">${unitBadge}${catText}</td>
-          <td class="col-word" dir="${promptDir}">
-            <div class="word-cell">
-              <span>${escapeHtml(promptText)}</span>
-              ${isT2N ? `<button type="button" class="btn-audio" title="Listen" onclick="window.app.speakWordById('${safeId}')">🔊</button>` : ''}
-            </div>
-          </td>
-          <td class="col-input">
-            <div class="input-wrapper">
-              <input type="text" class="student-input ${simClass}" data-id="${safeId}" dir="${answerDir}"
-                value="${escapeAttr(ans)}" placeholder="${escapeAttr(placeholder)}"
-                oninput="window.app.onTableInput(this, '${safeId}')"
-                onkeydown="window.app.onInputKeydown(event)">
-              ${scoreBadge}
-            </div>
-          </td>
-          <td class="col-meaning ${answerMaskCls}" data-cell="meaning" dir="${answerDir}" onclick="window.app.toggleRowPeek('${safeId}')">
-            ${escapeHtml(answerText)}
-          </td>
-          <td class="col-example ${exampleMaskCls}" data-cell="example" onclick="window.app.toggleRowPeek('${safeId}')">
-            ${escapeHtml(item.example || '')}
-          </td>
+          <td class="col-status-dot"><span class="status-dot dot-${prog.status}" title="${escapeAttr(getStatusLabel(prog.status))}"></span></td>
+          <td class="col-star"><button type="button" class="star-btn ${item.favorite ? 'is-fav' : ''}" title="Favorite" onclick="window.app.toggleFavorite('${safeId}')">${item.favorite ? '⭐' : '☆'}</button></td>
+          ${showUnitCol ? `<td class="col-unit">${unitBadge}${catText}</td>` : ''}
+          ${dynamicCells}
           <td class="col-actions">
             <button type="button" class="btn btn-icon btn-xs" title="Peek" onclick="window.app.toggleRowPeek('${safeId}')">👁️</button>
-            <button type="button" class="btn btn-icon btn-xs" title="Mark Review" onclick="window.app.markWordReview('${safeId}')">🔁</button>
+            <button type="button" class="btn btn-icon btn-xs" title="Edit" onclick="window.app.openWordModal('${safeId}')">✏️</button>
+            <button type="button" class="btn btn-icon btn-xs" title="Review" onclick="window.app.markWordReview('${safeId}')">🔁</button>
           </td>
         </tr>
       `;
     }).join('');
-
-    tbody.innerHTML = html;
   }
 
-  function findWordById(id) {
-    return getWordsForDeckId('all').find(w => w.id === id) || null;
-  }
-
-  function evaluateAnswer(val, item, direction) {
-    const { target } = getActiveLangMeta();
-    const deck = item.deckId ? getDeckById(item.deckId) : null;
-    const tLang = (deck && deck.targetLang) || target.code || 'en-US';
-    if (direction === 't2n') {
-      return window.SemanticSimilarity.evaluate(val, item.meaning);
+  function evaluateColumnValue(val, targetVal, colLangRole) {
+    const { target, native } = getActiveLangMeta();
+    if (colLangRole === 'native' && native.code.toLowerCase().startsWith('tr')) {
+      return window.SemanticSimilarity.evaluate(val, targetVal);
     }
-    return window.SemanticSimilarity.evaluateTarget(val, item.word, tLang);
+    const langCode = colLangRole === 'native' ? native.code : target.code;
+    return window.SemanticSimilarity.evaluateTarget(val, targetVal, langCode);
   }
 
-  async function onTableInput(inputElem, wordId) {
+  async function onTableColInput(inputElem, wordId, colKey, colLang) {
     const val = inputElem.value;
-    const ansKey = `${wordId}:${state.direction}`;
+    const ansKey = `${wordId}:col:${colKey}`;
     state.answersMap[ansKey] = val;
     window.DilciDB.put('answers', { key: ansKey, value: val });
 
     const item = findWordById(wordId);
     if (!item) return;
+    const targetVal = getItemColumnValue(item, colKey);
 
     const wrapper = inputElem.parentElement;
     let badge = wrapper.querySelector('.sim-score-badge');
 
     if (val.trim().length > 0) {
-      const sim = evaluateAnswer(val, item, state.direction);
+      const sim = evaluateColumnValue(val, targetVal, colLang);
       inputElem.classList.remove('sim-perfect', 'sim-good', 'sim-partial', 'sim-low');
       if (sim.colorClass) inputElem.classList.add(sim.colorClass);
       if (!badge) {
@@ -810,6 +949,12 @@
     }
   }
 
+  async function onTableInput(inputElem, wordId) {
+    const colKey = state.direction === 't2n' ? 'meaning' : 'word';
+    const colLang = state.direction === 't2n' ? 'native' : 'target';
+    return onTableColInput(inputElem, wordId, colKey, colLang);
+  }
+
   function updateRowDot(wordId, status) {
     const tr = document.querySelector(`#vocabTableBody tr[data-id="${cssEscape(wordId)}"]`);
     if (!tr) return;
@@ -817,10 +962,11 @@
     if (dot) dot.className = `status-dot dot-${status}`;
   }
 
-  function onInputKeydown(event) {
+  function onInputKeydown(event, colKey) {
     if (event.key === 'Enter') {
       event.preventDefault();
-      const inputs = Array.from(document.querySelectorAll('#vocabTableBody .student-input'));
+      const selector = colKey ? `#vocabTableBody .student-input[data-col="${cssEscape(colKey)}"]` : '#vocabTableBody .student-input';
+      const inputs = Array.from(document.querySelectorAll(selector));
       const i = inputs.indexOf(event.target);
       if (i !== -1 && i + 1 < inputs.length) inputs[i + 1].focus();
     }
@@ -832,16 +978,14 @@
     const tr = document.querySelector(`#vocabTableBody tr[data-id="${cssEscape(wordId)}"]`);
     if (!tr) return;
     const revealed = state.revealedRows.has(wordId);
-    const mTd = tr.querySelector('td[data-cell="meaning"]');
-    const eTd = tr.querySelector('td[data-cell="example"]');
-    if (mTd) {
-      mTd.classList.toggle('cell-revealed', state.isMeaningsVisible || revealed);
-      mTd.classList.toggle('cell-masked', !state.isMeaningsVisible && !revealed);
-    }
-    if (eTd) {
-      eTd.classList.toggle('cell-revealed', state.isExamplesVisible || revealed);
-      eTd.classList.toggle('cell-masked', !state.isExamplesVisible && !revealed);
-    }
+    tr.querySelectorAll('[data-cell="meaning"]').forEach(el => {
+      el.classList.toggle('cell-revealed', state.isMeaningsVisible || revealed);
+      el.classList.toggle('cell-masked', !state.isMeaningsVisible && !revealed);
+    });
+    tr.querySelectorAll('[data-cell="example"]').forEach(el => {
+      el.classList.toggle('cell-revealed', state.isExamplesVisible || revealed);
+      el.classList.toggle('cell-masked', !state.isExamplesVisible && !revealed);
+    });
   }
 
   function toggleAllMeanings() {
@@ -899,6 +1043,8 @@
       state.flashcard.deck = base.slice();
     } else if (filter === 'due') {
       state.flashcard.deck = base.filter(w => window.SRS.isDue(getProgress(w.id)));
+    } else if (filter === 'favorites') {
+      state.flashcard.deck = base.filter(w => Boolean(w.favorite));
     } else {
       state.flashcard.deck = base.filter(w => getProgress(w.id).status === filter);
     }
@@ -942,15 +1088,55 @@
 
     const isT2N = state.direction === 't2n';
     const { target, native } = getActiveLangMeta();
+    const cols = getActiveDeckColumns();
+    const firstVis = cols.find(c => c.mode === 'visible') || cols[0];
+    const firstVer = cols.find(c => c.mode === 'verify') || cols.find(c => c.key !== firstVis.key) || cols[0];
+    const hasCustomCols = cols.some(c => c.key.startsWith('col_'));
+
+    const frontVal = hasCustomCols ? getItemColumnValue(item, firstVis.key) : (isT2N ? item.word : item.meaning);
+    const backVal = hasCustomCols ? getItemColumnValue(item, firstVer.key) : (isT2N ? item.meaning : item.word);
+
     const frontEl = document.getElementById('fcFrontText');
     const backEl = document.getElementById('fcBackText');
-    frontEl.textContent = isT2N ? item.word : item.meaning;
-    frontEl.dir = isT2N ? target.dir : native.dir;
-    backEl.textContent = isT2N ? item.meaning : item.word;
-    backEl.dir = isT2N ? native.dir : target.dir;
+    frontEl.textContent = frontVal;
+    frontEl.dir = (hasCustomCols ? (firstVis.lang === 'native' ? native.dir : target.dir) : (isT2N ? target.dir : native.dir));
+    backEl.textContent = backVal;
+    backEl.dir = (hasCustomCols ? (firstVer.lang === 'native' ? native.dir : target.dir) : (isT2N ? native.dir : target.dir));
+
+    const favBtn = document.getElementById('fcFavBtn');
+    if (favBtn) {
+      favBtn.textContent = item.favorite ? '⭐' : '☆';
+      favBtn.classList.toggle('is-fav', Boolean(item.favorite));
+    }
+
+    const extraEl = document.getElementById('fcExtraFields');
+    if (extraEl) {
+      const extras = cols
+        .filter(c => c.key !== firstVis.key && c.key !== firstVer.key && c.key !== 'example')
+        .map(c => ({ label: c.label, value: getItemColumnValue(item, c.key) }))
+        .filter(x => x.value);
+      if (extras.length > 0) {
+        extraEl.classList.remove('hidden');
+        extraEl.innerHTML = extras.map(x => `<div class="fc-extra-row"><span>${escapeHtml(x.label)}</span><strong>${escapeHtml(x.value)}</strong></div>`).join('');
+      } else {
+        extraEl.classList.add('hidden');
+        extraEl.innerHTML = '';
+      }
+    }
+
+    const noteEl = document.getElementById('fcNoteBox');
+    if (noteEl) {
+      if (item.note) {
+        noteEl.classList.remove('hidden');
+        noteEl.textContent = `💡 ${item.note}`;
+      } else {
+        noteEl.classList.add('hidden');
+        noteEl.textContent = '';
+      }
+    }
 
     const listenFront = document.getElementById('fcListenFrontBtn');
-    if (listenFront) listenFront.classList.toggle('hidden', !isT2N);
+    if (listenFront) listenFront.classList.toggle('hidden', !isT2N && !firstVis.speak);
 
     const exEl = document.getElementById('fcExample');
     exEl.textContent = item.example || '';
@@ -972,9 +1158,65 @@
   }
 
   function flipFlashcard() {
+    if (Date.now() < state.suppressFlipUntil) return;
     const card = document.getElementById('fcCard');
     state.flashcard.isFlipped = !state.flashcard.isFlipped;
     card.classList.toggle('is-flipped', state.flashcard.isFlipped);
+  }
+
+  function setupFlashcardSwipe() {
+    const scene = document.getElementById('fcScene');
+    if (!scene) return;
+    let startX = 0, startY = 0, dx = 0, dy = 0, active = false;
+
+    scene.addEventListener('touchstart', (e) => {
+      if (!e.touches || e.touches.length !== 1) return;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      dx = 0; dy = 0; active = true;
+    }, { passive: true });
+
+    scene.addEventListener('touchmove', (e) => {
+      if (!active || !e.touches || e.touches.length !== 1) return;
+      dx = e.touches[0].clientX - startX;
+      dy = e.touches[0].clientY - startY;
+      const card = document.getElementById('fcCard');
+      const ov = document.getElementById('fcSwipeOverlay');
+      if (!card || !ov) return;
+      if (Math.abs(dx) > 14 || dy < -18) {
+        const rot = Math.max(-14, Math.min(14, dx / 18));
+        const flipPart = state.flashcard.isFlipped ? ' rotateY(180deg)' : '';
+        card.style.transition = 'none';
+        card.style.transform = `translate(${dx * 0.6}px, ${Math.min(0, dy * 0.5)}px) rotate(${rot}deg)${flipPart}`;
+        ov.className = 'fc-swipe-overlay';
+        if (Math.abs(dx) > Math.abs(dy) && dx > 35) {
+          ov.textContent = '✅'; ov.classList.add('swipe-good');
+        } else if (Math.abs(dx) > Math.abs(dy) && dx < -35) {
+          ov.textContent = '❌'; ov.classList.add('swipe-again');
+        } else if (dy < -40) {
+          ov.textContent = '🤔'; ov.classList.add('swipe-hard');
+        } else {
+          ov.textContent = '';
+        }
+      }
+    }, { passive: true });
+
+    scene.addEventListener('touchend', () => {
+      if (!active) return;
+      active = false;
+      const card = document.getElementById('fcCard');
+      const ov = document.getElementById('fcSwipeOverlay');
+      if (card) { card.style.transition = ''; card.style.transform = ''; }
+      if (ov) { ov.className = 'fc-swipe-overlay'; ov.textContent = ''; }
+
+      if (Math.abs(dx) > 75 && Math.abs(dx) > Math.abs(dy)) {
+        state.suppressFlipUntil = Date.now() + 300;
+        rateFlashcard(dx > 0 ? 'good' : 'again');
+      } else if (dy < -75 && Math.abs(dy) > Math.abs(dx)) {
+        state.suppressFlipUntil = Date.now() + 300;
+        rateFlashcard('hard');
+      }
+    }, { passive: true });
   }
 
   function nextFlashcard() {
@@ -1047,6 +1289,8 @@
         pool = pool.filter(w => window.SRS.isDue(getProgress(w.id)));
       } else if (focus === 'new') {
         pool = pool.filter(w => getProgress(w.id).status === 'new');
+      } else if (focus === 'favorites') {
+        pool = pool.filter(w => Boolean(w.favorite));
       }
     }
 
@@ -1248,7 +1492,8 @@
       ? q.cloze.matchedWord
       : (q.isT2N ? q.item.meaning : q.item.word);
     const n = Math.min(target.length, state.quiz.hintStep);
-    hintEl.textContent = target.slice(0, n) + (n < target.length ? '…' : '');
+    const noteSuffix = q.item.note ? `  •  💡 ${q.item.note}` : '';
+    hintEl.textContent = target.slice(0, n) + (n < target.length ? '…' : '') + noteSuffix;
   }
 
   function speakQuizPrompt() {
@@ -1362,13 +1607,37 @@
   }
 
   // ==========================================================================
-  // SEKME 4: RESMİ AUZEF ÜNİTE SINAVI (70 Soru)
+  // SEKME 4: RESMİ AUZEF ÜNİTE SINAVI (70 Soru) — Pratik & Süreli Gerçek Sınav
   // ==========================================================================
   function initExamTab() {
     updateExamOverallBadge();
+    renderExamHistory();
     if (!state.exam.questions.length) {
       startExam(state.scope.startsWith('unit:') ? 'unit' : 'vize');
     }
+  }
+
+  function setExamStyle(style) {
+    state.examStyle = style === 'mock' ? 'mock' : 'practice';
+    document.getElementById('btnExamPractice').classList.toggle('active-pill', state.examStyle === 'practice');
+    document.getElementById('btnExamMock').classList.toggle('active-pill', state.examStyle === 'mock');
+    if (state.exam.questions.length) {
+      startExam(state.exam.mode);
+    }
+  }
+
+  function stopExamTimer() {
+    if (state.exam.timerId) {
+      clearInterval(state.exam.timerId);
+      state.exam.timerId = null;
+    }
+  }
+
+  function formatDuration(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
   }
 
   function updateExamOverallBadge() {
@@ -1379,6 +1648,7 @@
   }
 
   function startExam(mode = 'vize', explicitUnit = null) {
+    stopExamTimer();
     const bank = window.AUZEF_EXAM || [];
     let pool = [];
 
@@ -1399,31 +1669,83 @@
       }
     }
 
+    const style = state.examStyle || 'practice';
+    const limitSec = mode === 'unit' ? 7 * 60 : (mode === 'full' ? 90 * 60 : (mode === 'wrong' ? Math.max(5, Math.ceil(pool.length * 1.5)) * 60 : 30 * 60));
+
     state.exam = {
       mode,
+      style,
       questions: pool,
       index: 0,
       score: 0,
       answered: false,
-      results: []
+      userAnswers: {},
+      results: [],
+      startedAt: Date.now(),
+      durationLimitSec: limitSec,
+      remainingSec: limitSec,
+      timerId: null
     };
+
+    if (style === 'mock') {
+      const badge = document.getElementById('examTimerBadge');
+      if (badge) {
+        badge.classList.remove('hidden', 'urgent');
+        badge.textContent = `⏱️ ${formatDuration(limitSec)}`;
+      }
+      state.exam.timerId = setInterval(() => {
+        state.exam.remainingSec--;
+        if (badge) {
+          badge.textContent = `⏱️ ${formatDuration(state.exam.remainingSec)}`;
+          badge.classList.toggle('urgent', state.exam.remainingSec <= 60);
+        }
+        if (state.exam.remainingSec <= 0) {
+          submitMockExam(true);
+        }
+      }, 1000);
+    } else {
+      const badge = document.getElementById('examTimerBadge');
+      if (badge) badge.classList.add('hidden');
+    }
 
     document.getElementById('examPlayingView').classList.remove('hidden');
     document.getElementById('examResultView').classList.add('hidden');
     renderExamQuestion();
   }
 
+  function renderExamPalette() {
+    const pal = document.getElementById('examPalette');
+    if (!pal) return;
+    if (state.exam.style !== 'mock') {
+      pal.classList.add('hidden');
+      return;
+    }
+    pal.classList.remove('hidden');
+    pal.innerHTML = state.exam.questions.map((_, i) => {
+      const cls = [
+        'palette-btn',
+        i === state.exam.index ? 'current' : '',
+        state.exam.userAnswers[i] !== undefined ? 'answered' : ''
+      ].filter(Boolean).join(' ');
+      return `<button type="button" class="${cls}" onclick="window.app.jumpToExamQuestion(${i})">${i + 1}</button>`;
+    }).join('');
+  }
+
   function renderExamQuestion() {
     const q = state.exam.questions[state.exam.index];
+    const isMock = state.exam.style === 'mock';
     state.exam.answered = false;
 
     document.getElementById('examCounter').textContent = `${state.exam.index + 1} / ${state.exam.questions.length}`;
     document.getElementById('examUnitTag').textContent = `${window.I18N.t('scopeUnitPrefix')} ${q.unit}: ${q.unitTitle}`;
+    document.getElementById('examScore').classList.toggle('hidden', isMock);
     document.getElementById('examScore').textContent = `Skor: ${state.exam.score}`;
     document.getElementById('examQuestionText').textContent = q.question;
     document.getElementById('examPromptTr').textContent = q.promptTr || '';
     document.getElementById('examFeedback').innerHTML = '';
     document.getElementById('examNextBtn').classList.add('hidden');
+    document.getElementById('examMockNav').classList.toggle('hidden', !isMock);
+    document.getElementById('examHintWrap').classList.toggle('hidden', isMock);
 
     const hintBox = document.getElementById('examGrammarHintBox');
     hintBox.classList.add('hidden');
@@ -1443,21 +1765,35 @@
       btn.type = 'button';
       btn.className = 'quiz-opt-btn';
       btn.dataset.correct = (i === q.correctIndex) ? 'true' : 'false';
+      if (isMock && state.exam.userAnswers[state.exam.index] === i) {
+        btn.classList.add('selected');
+      }
       btn.innerHTML = `<strong>${String.fromCharCode(65 + i)})</strong> ${escapeHtml(optText)}`;
-      btn.onclick = () => onSelectExamOption(btn, i === q.correctIndex);
+      btn.onclick = () => onSelectExamOption(btn, i);
       optsEl.appendChild(btn);
     });
+
+    renderExamPalette();
   }
 
   function toggleExamGrammarHint() {
     document.getElementById('examGrammarHintBox').classList.toggle('hidden');
   }
 
-  async function onSelectExamOption(btnEl, isCorrect) {
-    if (state.exam.answered) return;
-    state.exam.answered = true;
+  async function onSelectExamOption(btnEl, optIndex) {
     const q = state.exam.questions[state.exam.index];
     const btns = document.querySelectorAll('#examOptions .quiz-opt-btn');
+
+    if (state.exam.style === 'mock') {
+      state.exam.userAnswers[state.exam.index] = optIndex;
+      btns.forEach((b, i) => b.classList.toggle('selected', i === optIndex));
+      renderExamPalette();
+      return;
+    }
+
+    if (state.exam.answered) return;
+    state.exam.answered = true;
+    const isCorrect = optIndex === q.correctIndex;
     btns.forEach(b => { b.disabled = true; });
 
     const fb = document.getElementById('examFeedback');
@@ -1479,28 +1815,87 @@
     state.examStatsMap[q.id] = prev;
     await window.DilciDB.put('examStats', prev);
 
-    state.exam.results.push({ question: q, correct: isCorrect });
+    state.exam.results.push({ question: q, userIdx: optIndex, correct: isCorrect });
     document.getElementById('examScore').textContent = `Skor: ${state.exam.score}`;
     document.getElementById('examNextBtn').classList.remove('hidden');
     updateExamOverallBadge();
+  }
+
+  function jumpToExamQuestion(idx) {
+    if (idx < 0 || idx >= state.exam.questions.length) return;
+    state.exam.index = idx;
+    renderExamQuestion();
+  }
+
+  function prevExamQuestion() {
+    if (state.exam.index > 0) {
+      state.exam.index--;
+      renderExamQuestion();
+    }
   }
 
   function nextExamQuestion() {
     if (state.exam.index + 1 < state.exam.questions.length) {
       state.exam.index++;
       renderExamQuestion();
+    } else if (state.exam.style === 'mock') {
+      submitMockExam(false);
     } else {
       finishExam();
     }
   }
 
-  function finishExam() {
+  async function submitMockExam(autoSubmitted) {
+    stopExamTimer();
+    if (autoSubmitted) showToast(window.I18N.t('examTimeUp'));
+
+    state.exam.score = 0;
+    state.exam.results = [];
+    const updates = [];
+    for (let i = 0; i < state.exam.questions.length; i++) {
+      const q = state.exam.questions[i];
+      const uIdx = state.exam.userAnswers[i];
+      const isCorrect = uIdx === q.correctIndex;
+      if (isCorrect) state.exam.score++;
+      state.exam.results.push({ question: q, userIdx: uIdx, correct: isCorrect });
+
+      const prev = state.examStatsMap[q.id] || { questionId: q.id, unit: q.unit, attempts: 0, correct: 0, lastWrong: false, lastAt: null };
+      prev.attempts++;
+      if (isCorrect) prev.correct++;
+      prev.lastWrong = !isCorrect;
+      prev.lastAt = Date.now();
+      state.examStatsMap[q.id] = prev;
+      updates.push(prev);
+    }
+    await window.DilciDB.putMany('examStats', updates);
+    updateExamOverallBadge();
+    await finishExam();
+  }
+
+  async function finishExam() {
+    stopExamTimer();
     document.getElementById('examPlayingView').classList.add('hidden');
     document.getElementById('examResultView').classList.remove('hidden');
     const total = state.exam.questions.length;
     const pct = total ? Math.round((state.exam.score / total) * 100) : 0;
     document.getElementById('examFinalScore').textContent = `%${pct}`;
     document.getElementById('examFinalDetail').textContent = `${state.exam.score} / ${total}`;
+
+    const elapsedSec = Math.max(1, Math.round((Date.now() - (state.exam.startedAt || Date.now())) / 1000));
+    const session = {
+      id: `sess-${Date.now()}`,
+      mode: state.exam.mode,
+      style: state.exam.style,
+      score: state.exam.score,
+      total,
+      percent: pct,
+      durationSec: elapsedSec,
+      finishedAt: Date.now()
+    };
+    state.examSessions.unshift(session);
+    state.examSessions = state.examSessions.slice(0, 30);
+    await window.DilciDB.put('examSessions', session);
+    renderExamHistory();
 
     const byUnit = {};
     state.exam.results.forEach(r => {
@@ -1515,8 +1910,44 @@
       .map(u => `<div class="breakdown-item"><span>${window.I18N.t('scopeUnitPrefix')} ${u}</span><strong>${byUnit[u].ok} / ${byUnit[u].tot}</strong></div>`)
       .join('');
 
-    const hasWrong = state.exam.results.some(r => !r.correct);
-    document.getElementById('examRetryWrongBtn').classList.toggle('hidden', !hasWrong);
+    const missed = state.exam.results.filter(r => !r.correct);
+    const reviewWrap = document.getElementById('examReviewWrap');
+    const reviewList = document.getElementById('examReviewList');
+    if (missed.length > 0 && reviewWrap && reviewList) {
+      reviewWrap.classList.remove('hidden');
+      reviewList.innerHTML = missed.map(r => {
+        const yours = r.userIdx !== undefined ? r.question.options[r.userIdx] : window.I18N.t('examBlankAnswer');
+        return `<div class="exam-review-item">
+          <div><strong>${window.I18N.t('scopeUnitPrefix')} ${r.question.unit}:</strong> ${escapeHtml(r.question.question)}</div>
+          <div style="margin-top:4px;font-size:0.8rem;">
+            <span style="color:var(--danger);">${escapeHtml(window.I18N.t('examYourAnswer'))}: ${escapeHtml(yours)}</span> •
+            <span style="color:var(--success);font-weight:700;">${escapeHtml(window.I18N.t('examCorrectAnswer'))}: ${escapeHtml(r.question.answer)}</span>
+          </div>
+        </div>`;
+      }).join('');
+    } else if (reviewWrap) {
+      reviewWrap.classList.add('hidden');
+    }
+
+    document.getElementById('examRetryWrongBtn').classList.toggle('hidden', missed.length === 0);
+  }
+
+  function renderExamHistory() {
+    const el = document.getElementById('examHistoryList');
+    if (!el) return;
+    if (!state.examSessions || state.examSessions.length === 0) {
+      el.innerHTML = `<p class="muted">${escapeHtml(window.I18N.t('examNoHistory'))}</p>`;
+      return;
+    }
+    el.innerHTML = state.examSessions.slice(0, 10).map(s => {
+      const d = new Date(s.finishedAt || Date.now());
+      const dateStr = `${d.toLocaleDateString()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      return `<div class="exam-history-row">
+        <span><strong>${escapeHtml(s.mode.toUpperCase())}</strong> • <span class="badge-pill ${s.style === 'mock' ? 'badge-learning' : 'badge-due'}">${s.style === 'mock' ? '⏱️ MOCK' : '📖 PRATİK'}</span></span>
+        <span>${dateStr} • ${formatDuration(s.durationSec || 0)}</span>
+        <strong style="color:${s.percent >= 70 ? 'var(--success)' : 'var(--danger)'};">%${s.percent} (${s.score}/${s.total})</strong>
+      </div>`;
+    }).join('');
   }
 
   // ==========================================================================
@@ -1623,36 +2054,63 @@
     setText('statNew', newCount);
     setText('statStreak', state.dailyActivity ? (state.dailyActivity.streakDays || 0) : 0);
 
-    // 14-unit mastery map
+    // Weak units recommendation + 14-unit mastery map
+    const weakUnitsSec = document.getElementById('weakUnitsSection');
+    const weakUnitsGrid = document.getElementById('weakUnitsGrid');
     const mapSection = document.getElementById('unitMasterySection');
     const mapGrid = document.getElementById('unitMapGrid');
     if (hasExamPack()) {
       mapSection.classList.remove('hidden');
+      if (weakUnitsSec) weakUnitsSec.classList.remove('hidden');
       const auzefWords = window.AUZEF_WORDS || [];
       const examBank = window.AUZEF_EXAM || [];
-      mapGrid.innerHTML = (window.AUZEF_UNITS || []).map(u => {
+      const unitScores = (window.AUZEF_UNITS || []).map(u => {
         const uw = auzefWords.filter(w => w.unit === u.unit);
         const um = uw.filter(w => getProgress(w.id).status === 'mastered').length;
-        const pct = uw.length ? Math.round((um / uw.length) * 100) : 0;
+        const vocabPct = uw.length ? Math.round((um / uw.length) * 100) : 0;
         const uq = examBank.filter(q => q.unit === u.unit);
+        const uqAttempted = uq.filter(q => state.examStatsMap[q.id] && state.examStatsMap[q.id].attempts > 0).length;
         const uqOk = uq.filter(q => state.examStatsMap[q.id] && state.examStatsMap[q.id].correct > 0 && !state.examStatsMap[q.id].lastWrong).length;
-        return `
+        const examPct = uq.length ? Math.round((uqOk / uq.length) * 100) : 0;
+        const combined = uqAttempted > 0 ? Math.round(vocabPct * 0.6 + examPct * 0.4) : vocabPct;
+        return { u, um, totalW: uw.length, uqOk, totalQ: uq.length, vocabPct, examPct, combined };
+      });
+
+      if (weakUnitsGrid) {
+        const weakest = unitScores.filter(x => x.combined < 85).sort((a, b) => a.combined - b.combined).slice(0, 3);
+        weakUnitsGrid.innerHTML = weakest.length
+          ? weakest.map(x => `
+            <div class="weak-unit-card">
+              <div class="unit-map-top">
+                <span>${window.I18N.t('scopeUnitPrefix')} ${x.u.unit}: ${escapeHtml(x.u.title)}</span>
+                <span class="badge-pill badge-learning">%${x.combined}</span>
+              </div>
+              <div class="button-group">
+                <button type="button" class="btn btn-xs" onclick="window.app.focusUnitAndTab(${x.u.unit}, 'table')">📋 ${escapeHtml(window.I18N.t('statsStudyBtn'))}</button>
+                <button type="button" class="btn btn-xs btn-primary" onclick="window.app.focusUnitExam(${x.u.unit})">📝 5 Q</button>
+              </div>
+            </div>
+          `).join('')
+          : `<p class="muted">${escapeHtml(window.I18N.t('statsAllStrong'))}</p>`;
+      }
+
+      mapGrid.innerHTML = unitScores.map(x => `
           <div class="unit-map-card">
             <div class="unit-map-top">
-              <span>${window.I18N.t('scopeUnitPrefix')} ${u.unit}: ${escapeHtml(u.title)}</span>
-              <span class="badge-pill ${pct >= 80 ? 'badge-mastered' : 'badge-due'}">%${pct}</span>
+              <span>${window.I18N.t('scopeUnitPrefix')} ${x.u.unit}: ${escapeHtml(x.u.title)}</span>
+              <span class="badge-pill ${x.vocabPct >= 80 ? 'badge-mastered' : 'badge-due'}">%${x.vocabPct}</span>
             </div>
-            <div class="progress-bar-bg"><div class="progress-bar-fill" style="width:${pct}%"></div></div>
+            <div class="progress-bar-bg"><div class="progress-bar-fill" style="width:${x.vocabPct}%"></div></div>
             <div class="unit-map-meta">
-              <span>${um}/${uw.length}</span>
-              <span>Sınav: ${uqOk}/${uq.length}</span>
-              <button type="button" class="btn btn-xs" onclick="window.app.focusUnitAndTab(${u.unit}, 'table')">${escapeHtml(window.I18N.t('statsStudyBtn'))}</button>
+              <span>${x.um}/${x.totalW}</span>
+              <span>Sınav: ${x.uqOk}/${x.totalQ}</span>
+              <button type="button" class="btn btn-xs" onclick="window.app.focusUnitAndTab(${x.u.unit}, 'table')">${escapeHtml(window.I18N.t('statsStudyBtn'))}</button>
             </div>
           </div>
-        `;
-      }).join('');
+      `).join('');
     } else {
       mapSection.classList.add('hidden');
+      if (weakUnitsSec) weakUnitsSec.classList.add('hidden');
     }
 
     // Weak words
@@ -1777,6 +2235,7 @@
       decks.map(d => `<option value="${escapeAttr(d.id)}">${escapeHtml(d.name)}</option>`).join('');
     sel.value = forceNewDeck ? '__new__' : (state.activeDeckId === 'all' ? '__new__' : state.activeDeckId);
     onImportDestChange();
+    state.importGrid = null;
     state.importPreviewRows = [];
     document.getElementById('importInput').value = '';
     const urlInp = document.getElementById('importUrlInput');
@@ -1787,6 +2246,124 @@
     }
     document.getElementById('importPreviewSection').classList.add('hidden');
     document.getElementById('importModal').classList.add('active');
+  }
+
+  function loadImportGrid(grid) {
+    if (!grid || !grid.rawRows || grid.rawRows.length === 0) {
+      state.importGrid = null;
+      document.getElementById('importPreviewSection').classList.add('hidden');
+      return;
+    }
+    state.importGrid = {
+      format: grid.format,
+      hasHeader: grid.hasHeader,
+      headers: grid.headers.slice(),
+      rawRows: grid.rawRows.slice(),
+      columnConfigs: grid.suggestedColumns.map(c => Object.assign({}, c)),
+      excludedRows: new Set()
+    };
+    const hdrCb = document.getElementById('importHasHeader');
+    if (hdrCb) hdrCb.checked = Boolean(grid.hasHeader);
+    renderImportGridPreview();
+  }
+
+  function renderImportGridPreview() {
+    const g = state.importGrid;
+    const sec = document.getElementById('importPreviewSection');
+    if (!g || g.rawRows.length === 0) {
+      sec.classList.add('hidden');
+      return;
+    }
+    sec.classList.remove('hidden');
+
+    const skipFirst = Boolean(document.getElementById('importHasHeader')?.checked);
+    const dedupe = document.getElementById('importDedupe')?.checked !== false;
+    const destId = document.getElementById('importDestSelect').value;
+    const existingSet = new Set(
+      destId !== '__new__' ? getWordsForDeckId(destId).map(w => w.word.toLowerCase()) : []
+    );
+
+    const mapped = window.Importer.buildMappedImport(g.rawRows, g.columnConfigs, {
+      skipFirstRow: skipFirst,
+      deduplicate: dedupe,
+      existingWordsSet: existingSet,
+      excludedRowIndices: g.excludedRows
+    });
+
+    const dupNote = mapped.skippedDuplicates > 0
+      ? ` • ${window.I18N.t('importDupSkipped', { count: mapped.skippedDuplicates })}`
+      : '';
+    document.getElementById('previewMeta').textContent = `${g.format} • ${mapped.rows.length} kayıt${dupNote}`;
+
+    const roleOpts = [
+      ['visible', window.I18N.t('roleVisible')],
+      ['verify', window.I18N.t('roleVerify')],
+      ['hidden', window.I18N.t('roleHidden')],
+      ['meta:category', window.I18N.t('roleCategory')],
+      ['meta:unit', window.I18N.t('roleUnit')],
+      ['meta:note', window.I18N.t('roleNote')],
+      ['ignore', window.I18N.t('roleIgnore')]
+    ];
+
+    const headEl = document.getElementById('importPreviewHead');
+    headEl.innerHTML = `<tr>
+      <th>#</th>
+      ${g.columnConfigs.map((cfg, idx) => `
+        <th class="col-mapper-th">
+          <div class="col-mapper-box">
+            <input type="text" class="col-mapper-name" value="${escapeAttr(cfg.label)}" onchange="window.app.onImportColChange(${idx}, 'label', this.value)">
+            <select class="col-mapper-role" onchange="window.app.onImportColChange(${idx}, 'role', this.value)">
+              ${roleOpts.map(([val, lbl]) => `<option value="${val}" ${cfg.role === val ? 'selected' : ''}>${escapeHtml(lbl)}</option>`).join('')}
+            </select>
+            <label class="col-mapper-speak">
+              <input type="checkbox" ${cfg.speak ? 'checked' : ''} onchange="window.app.onImportColChange(${idx}, 'speak', this.checked)">
+              <span>🔊 ${escapeHtml(window.I18N.t('importSpeakShort'))}</span>
+            </label>
+          </div>
+        </th>
+      `).join('')}
+      <th>×</th>
+    </tr>`;
+
+    const bodyEl = document.getElementById('importPreviewBody');
+    const startIdx = skipFirst ? 1 : 0;
+    let shown = 0;
+    const trs = [];
+    for (let r = startIdx; r < g.rawRows.length && shown < 10; r++) {
+      if (g.excludedRows.has(r)) continue;
+      shown++;
+      trs.push(`<tr>
+        <td>${shown}</td>
+        ${g.columnConfigs.map(cfg => `<td>${escapeHtml(g.rawRows[r][cfg.index] || '')}</td>`).join('')}
+        <td><button type="button" class="preview-del-btn" title="Remove" onclick="window.app.excludeImportRow(${r})">×</button></td>
+      </tr>`);
+    }
+    const remaining = g.rawRows.length - startIdx - g.excludedRows.size - shown;
+    if (remaining > 0) {
+      trs.push(`<tr><td colspan="${g.columnConfigs.length + 2}" style="text-align:center;color:var(--text-muted);">+${remaining} ...</td></tr>`);
+    }
+    bodyEl.innerHTML = trs.join('');
+  }
+
+  function onImportColChange(idx, field, val) {
+    if (!state.importGrid || !state.importGrid.columnConfigs[idx]) return;
+    state.importGrid.columnConfigs[idx][field] = val;
+    if (field === 'role' && val === 'verify' && idx > 0) {
+      state.importGrid.columnConfigs[idx].lang = 'native';
+    } else if (field === 'role' && val === 'visible') {
+      state.importGrid.columnConfigs[idx].lang = 'target';
+    }
+    renderImportGridPreview();
+  }
+
+  function onImportOptionChange() {
+    renderImportGridPreview();
+  }
+
+  function excludeImportRow(rowIdx) {
+    if (!state.importGrid) return;
+    state.importGrid.excludedRows.add(rowIdx);
+    renderImportGridPreview();
   }
 
   // ==========================================================================
@@ -1937,47 +2514,73 @@
     const raw = document.getElementById('importInput').value;
     if (!raw.trim()) {
       document.getElementById('importPreviewSection').classList.add('hidden');
+      state.importGrid = null;
       state.importPreviewRows = [];
       return;
     }
-    const res = window.Importer.parseText(raw);
-    setImportPreview(res.format, res.rows, res.skipped);
+    const grid = window.Importer.parseRawGrid(raw);
+    loadImportGrid(grid);
   }
 
   function setImportPreview(format, rows, skipped) {
-    state.importPreviewRows = rows || [];
-    const sec = document.getElementById('importPreviewSection');
-    if (state.importPreviewRows.length === 0) {
-      sec.classList.add('hidden');
-      return;
-    }
-    sec.classList.remove('hidden');
-    document.getElementById('previewMeta').textContent = `${format} • ${state.importPreviewRows.length} kayıt${skipped ? ` (${skipped} atlandı)` : ''}`;
-    document.getElementById('importPreviewBody').innerHTML = state.importPreviewRows.slice(0, 8).map((r, i) => `
-      <tr>
-        <td>${i + 1}</td>
-        <td><strong>${escapeHtml(r.word)}</strong></td>
-        <td>${escapeHtml(r.meaning)}</td>
-        <td>${escapeHtml(r.example)}</td>
-      </tr>
-    `).join('') + (state.importPreviewRows.length > 8 ? `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);">+${state.importPreviewRows.length - 8} ...</td></tr>` : '');
+    const rawRows = [['Word', 'Meaning', 'Example'], ...(rows || []).map(r => [r.word || '', r.meaning || '', r.example || ''])];
+    loadImportGrid({
+      format,
+      hasHeader: true,
+      headers: ['Kelime', 'Anlam', 'Örnek'],
+      rawRows,
+      suggestedColumns: [
+        { index: 0, label: 'Kelime', role: 'visible', speak: true, lang: 'target' },
+        { index: 1, label: 'Anlam', role: 'verify', speak: false, lang: 'native' },
+        { index: 2, label: 'Örnek', role: 'hidden', speak: false, lang: 'target' }
+      ]
+    });
   }
 
   function swapImportPreview() {
-    state.importPreviewRows = window.Importer.swapWordMeaning(state.importPreviewRows);
-    setImportPreview('⇄', state.importPreviewRows, 0);
+    if (!state.importGrid || state.importGrid.columnConfigs.length < 2) return;
+    const cfgs = state.importGrid.columnConfigs;
+    const visIdx = cfgs.findIndex(c => c.role === 'visible');
+    const verIdx = cfgs.findIndex(c => c.role === 'verify');
+    if (visIdx !== -1 && verIdx !== -1) {
+      cfgs[visIdx].role = 'verify';
+      cfgs[visIdx].lang = 'native';
+      cfgs[visIdx].speak = false;
+      cfgs[verIdx].role = 'visible';
+      cfgs[verIdx].lang = 'target';
+      cfgs[verIdx].speak = true;
+      renderImportGridPreview();
+    }
   }
 
   async function saveImportData() {
-    if (state.importPreviewRows.length === 0) {
+    if (!state.importGrid) {
       runImportPreviewFromTextarea();
     }
-    if (state.importPreviewRows.length === 0) {
+    if (!state.importGrid) {
       showToast(state.uiLang === 'en' ? 'No words parsed.' : 'Ayrıştırılacak kelime bulunamadı.');
       return;
     }
 
+    const skipFirst = Boolean(document.getElementById('importHasHeader')?.checked);
+    const dedupe = document.getElementById('importDedupe')?.checked !== false;
     let targetDeckId = document.getElementById('importDestSelect').value;
+    const existingSet = new Set(
+      targetDeckId !== '__new__' ? getWordsForDeckId(targetDeckId).map(w => w.word.toLowerCase()) : []
+    );
+
+    const mapped = window.Importer.buildMappedImport(state.importGrid.rawRows, state.importGrid.columnConfigs, {
+      skipFirstRow: skipFirst,
+      deduplicate: dedupe,
+      existingWordsSet: existingSet,
+      excludedRowIndices: state.importGrid.excludedRows
+    });
+
+    if (mapped.rows.length === 0) {
+      showToast(state.uiLang === 'en' ? 'No new words to import.' : 'İçe aktarılacak yeni kelime yok.');
+      return;
+    }
+
     if (targetDeckId === '__new__') {
       const name = document.getElementById('newDeckName').value.trim() || `Deste ${state.customDecks.length + 1}`;
       const customCode = document.getElementById('newDeckCustomCode').value.trim();
@@ -1989,6 +2592,7 @@
         name,
         targetLang,
         nativeLang,
+        columns: mapped.deckColumns,
         description: '',
         isBuiltIn: false,
         hasExam: false,
@@ -1997,17 +2601,31 @@
       };
       state.customDecks.push(newDeck);
       await window.DilciDB.put('decks', newDeck);
+    } else if (mapped.deckColumns.some(c => c.key.startsWith('col_'))) {
+      // Save custom column schema on existing deck if extra columns were mapped
+      const deck = getDeckById(targetDeckId);
+      if (deck.isBuiltIn) {
+        const ov = { id: deck.id, columns: mapped.deckColumns };
+        state.deckOverridesMap[deck.id] = ov;
+        await window.DilciDB.put('deckOverrides', ov);
+      } else {
+        deck.columns = mapped.deckColumns;
+        await window.DilciDB.put('decks', deck);
+      }
     }
 
     const baseTs = Date.now();
-    const newWords = state.importPreviewRows.map((r, i) => ({
+    const newWords = mapped.rows.map((r, i) => ({
       id: `${targetDeckId}-${baseTs}-${i}`,
       deckId: targetDeckId,
       unit: Number(r.unit) || 0,
       category: r.category || '',
       word: r.word,
       meaning: r.meaning,
-      example: r.example || ''
+      example: r.example || '',
+      note: r.note || '',
+      favorite: false,
+      extra: r.extra || {}
     }));
 
     state.customWords.push(...newWords);
@@ -2022,7 +2640,249 @@
     updateContextTabVisibility();
     populateVoiceSelect();
     switchTab('table');
-    showToast(window.I18N.t('toastAddedWords', { count: newWords.length }));
+    const msg = window.I18N.t('toastAddedWords', { count: newWords.length }) +
+      (mapped.skippedDuplicates ? ` (${window.I18N.t('importDupSkipped', { count: mapped.skippedDuplicates })})` : '');
+    showToast(msg);
+  }
+
+  // ==========================================================================
+  // STAGE 3A: FAVORITES, WORD EDIT / ADD / DELETE & LIVE COLUMN CONFIG
+  // ==========================================================================
+  function findWordById(id) {
+    return getWordsForDeckId('all').find(w => w.id === id) || null;
+  }
+
+  function isBuiltInWordId(id) {
+    return String(id || '').startsWith('auzef-') || String(id || '').startsWith('core-');
+  }
+
+  async function toggleFavorite(wordId) {
+    const item = findWordById(wordId);
+    if (!item) return;
+    const nextFav = !item.favorite;
+    if (isBuiltInWordId(wordId)) {
+      const ov = Object.assign({ id: wordId }, state.wordOverridesMap[wordId] || {}, { favorite: nextFav });
+      state.wordOverridesMap[wordId] = ov;
+      await window.DilciDB.put('wordOverrides', ov);
+    } else {
+      const custom = state.customWords.find(w => w.id === wordId);
+      if (custom) {
+        custom.favorite = nextFav;
+        await window.DilciDB.put('words', custom);
+      }
+    }
+    if (state.activeTab === 'table') renderTable();
+    else if (state.activeTab === 'flashcard') renderCurrentFlashcard();
+  }
+
+  function toggleFlashcardFavorite() {
+    const item = state.flashcard.deck[state.flashcard.index];
+    if (item) toggleFavorite(item.id);
+  }
+
+  function openWordModal(wordId = null) {
+    state.editingWordId = wordId;
+    state.editingWordIsBuiltIn = wordId ? isBuiltInWordId(wordId) : false;
+    const titleEl = document.getElementById('wordModalTitle');
+    const delBtn = document.getElementById('btnWordDelete');
+    const resetBtn = document.getElementById('btnWordResetOverride');
+
+    const item = wordId ? findWordById(wordId) : null;
+    titleEl.textContent = item ? `✏️ ${window.I18N.t('wordModalEditTitle')}` : `➕ ${window.I18N.t('wordModalAddTitle')}`;
+
+    document.getElementById('wmWord').value = item ? (item.word || '') : '';
+    document.getElementById('wmMeaning').value = item ? (item.meaning || '') : '';
+    document.getElementById('wmExample').value = item ? (item.example || '') : '';
+    document.getElementById('wmCategory').value = item ? (item.category || '') : '';
+    document.getElementById('wmUnit').value = item ? (item.unit || 0) : 0;
+    document.getElementById('wmNote').value = item ? (item.note || '') : '';
+    document.getElementById('wmFavorite').checked = item ? Boolean(item.favorite) : false;
+
+    const customWrap = document.getElementById('wordCustomFields');
+    const extraCols = getActiveDeckColumns().filter(c => c.key.startsWith('col_'));
+    customWrap.innerHTML = extraCols.map(c => `
+      <div class="form-row">
+        <label>${escapeHtml(c.label)}</label>
+        <input type="text" class="text-input wm-extra-input" data-col-key="${escapeAttr(c.key)}" value="${escapeAttr(getItemColumnValue(item, c.key))}">
+      </div>
+    `).join('');
+
+    delBtn.classList.toggle('hidden', !item || state.editingWordIsBuiltIn);
+    resetBtn.classList.toggle('hidden', !item || !state.editingWordIsBuiltIn || !state.wordOverridesMap[wordId]);
+    document.getElementById('wordModal').classList.add('active');
+  }
+
+  function closeWordModal() {
+    document.getElementById('wordModal').classList.remove('active');
+  }
+
+  async function saveWordModal() {
+    const word = document.getElementById('wmWord').value.trim();
+    if (!word) return;
+    const meaning = document.getElementById('wmMeaning').value.trim();
+    const example = document.getElementById('wmExample').value.trim();
+    const category = document.getElementById('wmCategory').value.trim();
+    const unit = Number(document.getElementById('wmUnit').value) || 0;
+    const note = document.getElementById('wmNote').value.trim();
+    const favorite = document.getElementById('wmFavorite').checked;
+    const extra = {};
+    document.querySelectorAll('.wm-extra-input').forEach(inp => {
+      extra[inp.dataset.colKey] = inp.value.trim();
+    });
+
+    if (state.editingWordId) {
+      if (state.editingWordIsBuiltIn) {
+        const ov = { id: state.editingWordId, word, meaning, example, category, unit, note, favorite, extra };
+        state.wordOverridesMap[state.editingWordId] = ov;
+        await window.DilciDB.put('wordOverrides', ov);
+      } else {
+        const custom = state.customWords.find(w => w.id === state.editingWordId);
+        if (custom) {
+          Object.assign(custom, { word, meaning, example, category, unit, note, favorite, extra: Object.assign({}, custom.extra || {}, extra) });
+          await window.DilciDB.put('words', custom);
+        }
+      }
+    } else {
+      const targetDeckId = state.activeDeckId === 'all' ? 'auzef-yd1' : state.activeDeckId;
+      const newWord = {
+        id: `${targetDeckId}-manual-${Date.now()}`,
+        deckId: targetDeckId,
+        unit,
+        category,
+        word,
+        meaning,
+        example,
+        note,
+        favorite,
+        extra
+      };
+      state.customWords.push(newWord);
+      await window.DilciDB.put('words', newWord);
+    }
+
+    closeWordModal();
+    renderSelectors();
+    refreshActiveTab();
+    updateGlobalStats();
+    showToast(window.I18N.t('toastWordSaved'));
+  }
+
+  async function deleteEditingWord() {
+    if (!state.editingWordId || state.editingWordIsBuiltIn) return;
+    await window.DilciDB.remove('words', state.editingWordId);
+    state.customWords = state.customWords.filter(w => w.id !== state.editingWordId);
+    closeWordModal();
+    refreshActiveTab();
+    updateGlobalStats();
+    showToast(window.I18N.t('toastWordDeleted'));
+  }
+
+  async function resetEditingWordOverride() {
+    if (!state.editingWordId) return;
+    await window.DilciDB.remove('wordOverrides', state.editingWordId);
+    delete state.wordOverridesMap[state.editingWordId];
+    closeWordModal();
+    refreshActiveTab();
+    updateGlobalStats();
+    showToast(window.I18N.t('toastSaved'));
+  }
+
+  function openColumnsModal() {
+    state.draftColumns = getActiveDeckColumns().map(c => Object.assign({}, c));
+    renderColumnsModalList();
+    document.getElementById('columnsModal').classList.add('active');
+  }
+
+  function closeColumnsModal() {
+    document.getElementById('columnsModal').classList.remove('active');
+  }
+
+  function renderColumnsModalList() {
+    const el = document.getElementById('colConfigList');
+    if (!el) return;
+    el.innerHTML = state.draftColumns.map((c, idx) => `
+      <div class="col-config-row">
+        <input type="text" class="text-input" value="${escapeAttr(c.label)}" onchange="window.app.updateDraftColumn(${idx}, 'label', this.value)">
+        <select class="select-input select-sm" onchange="window.app.updateDraftColumn(${idx}, 'mode', this.value)">
+          <option value="visible" ${c.mode === 'visible' ? 'selected' : ''}>${escapeHtml(window.I18N.t('roleVisible'))}</option>
+          <option value="verify" ${c.mode === 'verify' ? 'selected' : ''}>${escapeHtml(window.I18N.t('roleVerify'))}</option>
+          <option value="hidden" ${c.mode === 'hidden' ? 'selected' : ''}>${escapeHtml(window.I18N.t('roleHidden'))}</option>
+        </select>
+        <select class="select-input select-sm" onchange="window.app.updateDraftColumn(${idx}, 'lang', this.value)">
+          <option value="target" ${c.lang !== 'native' ? 'selected' : ''}>${escapeHtml(window.I18N.t('colLangTarget'))}</option>
+          <option value="native" ${c.lang === 'native' ? 'selected' : ''}>${escapeHtml(window.I18N.t('colLangNative'))}</option>
+        </select>
+        <label class="checkbox-inline"><input type="checkbox" ${c.speak ? 'checked' : ''} onchange="window.app.updateDraftColumn(${idx}, 'speak', this.checked)">🔊</label>
+        <div class="button-group">
+          <button type="button" class="btn btn-xs" onclick="window.app.moveDraftColumn(${idx}, -1)">↑</button>
+          <button type="button" class="btn btn-xs" onclick="window.app.moveDraftColumn(${idx}, 1)">↓</button>
+          ${c.key.startsWith('col_') ? `<button type="button" class="btn btn-xs btn-danger" onclick="window.app.removeDraftColumn(${idx})">×</button>` : ''}
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function updateDraftColumn(idx, field, val) {
+    if (!state.draftColumns[idx]) return;
+    state.draftColumns[idx][field] = val;
+  }
+
+  function addDraftColumn() {
+    state.draftColumns.push({
+      key: `col_${Date.now()}`,
+      label: `Sütun ${state.draftColumns.length + 1}`,
+      mode: 'verify',
+      speak: false,
+      lang: 'target'
+    });
+    renderColumnsModalList();
+  }
+
+  function moveDraftColumn(idx, delta) {
+    const target = idx + delta;
+    if (target < 0 || target >= state.draftColumns.length) return;
+    const tmp = state.draftColumns[idx];
+    state.draftColumns[idx] = state.draftColumns[target];
+    state.draftColumns[target] = tmp;
+    renderColumnsModalList();
+  }
+
+  function removeDraftColumn(idx) {
+    if (state.draftColumns.length <= 1) return;
+    state.draftColumns.splice(idx, 1);
+    renderColumnsModalList();
+  }
+
+  async function resetDeckColumns() {
+    const deckId = state.activeDeckId === 'all' ? 'auzef-yd1' : state.activeDeckId;
+    const deck = getDeckById(deckId);
+    if (deck.isBuiltIn) {
+      await window.DilciDB.remove('deckOverrides', deckId);
+      delete state.deckOverridesMap[deckId];
+    } else {
+      delete deck.columns;
+      await window.DilciDB.put('decks', deck);
+    }
+    closeColumnsModal();
+    refreshActiveTab();
+    showToast(window.I18N.t('toastColumnsSaved'));
+  }
+
+  async function saveDeckColumns() {
+    const deckId = state.activeDeckId === 'all' ? 'auzef-yd1' : state.activeDeckId;
+    const deck = getDeckById(deckId);
+    const cols = state.draftColumns.map(c => Object.assign({}, c));
+    if (deck.isBuiltIn) {
+      const ov = { id: deckId, columns: cols };
+      state.deckOverridesMap[deckId] = ov;
+      await window.DilciDB.put('deckOverrides', ov);
+    } else {
+      deck.columns = cols;
+      await window.DilciDB.put('decks', deck);
+    }
+    closeColumnsModal();
+    refreshActiveTab();
+    showToast(window.I18N.t('toastColumnsSaved'));
   }
 
   // ==========================================================================
@@ -2053,6 +2913,10 @@
     return escapeHtml(text);
   }
 
+  function escapeJsAttr(text) {
+    return escapeHtml(String(text || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+  }
+
   function cssEscape(str) {
     return String(str).replace(/["\\]/g, '\\$&');
   }
@@ -2078,13 +2942,33 @@
     switchTab,
     onTableFilterChange,
     onTableInput,
+    onTableColInput,
     onInputKeydown,
+    speakText,
     toggleRowPeek,
     toggleAllMeanings,
     toggleAllExamples,
     markWordReview,
     speakWordById,
     clearAllAnswers,
+    toggleFavorite,
+    toggleFlashcardFavorite,
+    openWordModal,
+    closeWordModal,
+    saveWordModal,
+    deleteEditingWord,
+    resetEditingWordOverride,
+    openColumnsModal,
+    closeColumnsModal,
+    updateDraftColumn,
+    addDraftColumn,
+    moveDraftColumn,
+    removeDraftColumn,
+    resetDeckColumns,
+    saveDeckColumns,
+    onImportColChange,
+    onImportOptionChange,
+    excludeImportRow,
     initFlashcards,
     shuffleFlashcards,
     flipFlashcard,
@@ -2121,6 +3005,12 @@
     openShortcutsModal,
     closeShortcutsModal,
     speakDictation,
-    revealQuizHint
+    revealQuizHint,
+    setExamStyle,
+    jumpToExamQuestion,
+    prevExamQuestion,
+    submitMockExam,
+    startAudioPrefetch,
+    cancelAudioPrefetch
   };
 })();
