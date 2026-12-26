@@ -12,7 +12,7 @@ const INITIAL_WORDS = [
   {
     "no": 2,
     "word": "Be",
-    "meaning": "Ol(mak), var olmal, bulunmak (ayrıca başka bir çok anlamı bulunuyor)",
+    "meaning": "Ol(mak), var olmak, bulunmak (ayrıca başka birçok anlamı bulunuyor)",
     "example": "Be a teacher (öğretmen ol)"
   },
   {
@@ -31,7 +31,7 @@ const INITIAL_WORDS = [
     "no": 5,
     "word": "And",
     "meaning": "Ve",
-    "example": "Domato and potato (domates ve patates)"
+    "example": "Tomato and potato (domates ve patates)"
   },
   {
     "no": 6,
@@ -84,8 +84,8 @@ const INITIAL_WORDS = [
   {
     "no": 14,
     "word": "On",
-    "meaning": "Üzerinde, hazır, çalışır (ayrıca başka bir çok anlamı bulunuyor)",
-    "example": "It is a apple on the table. (Masanın üzerinde elma var.), turn on (açmak)"
+    "meaning": "Üzerinde, hazır, çalışır (ayrıca başka birçok anlamı bulunuyor)",
+    "example": "There is an apple on the table. (Masanın üzerinde elma var.), turn on (açmak)"
   },
   {
     "no": 15,
@@ -97,7 +97,7 @@ const INITIAL_WORDS = [
     "no": 16,
     "word": "He",
     "meaning": "O (erkekler için kullanılıyor)",
-    "example": "He is a a teacher. (O bir öğretmen [ve onun erkek olduğunu anlıyoruz].)"
+    "example": "He is a teacher. (O bir öğretmen [ve onun erkek olduğunu anlıyoruz].)"
   },
   {
     "no": 17,
@@ -144,8 +144,8 @@ const INITIAL_WORDS = [
   {
     "no": 24,
     "word": "By",
-    "meaning": "-e, -inden, tarafından, itibarıyla, boyunca (ayrıca başka bir çok anlamı bulunuyor)",
-    "example": "Stop by (uğramak), affected by something (bir şeye tutulmak), by goverment (hükümet tarafından)"
+    "meaning": "-e, -inden, tarafından, itibarıyla, boyunca (ayrıca başka birçok anlamı bulunuyor)",
+    "example": "Stop by (uğramak), affected by something (bir şeye tutulmak), by government (hükümet tarafından)"
   },
   {
     "no": 25,
@@ -156,7 +156,7 @@ const INITIAL_WORDS = [
   {
     "no": 26,
     "word": "They",
-    "meaning": "Onlar (erkekler için)",
+    "meaning": "Onlar",
     "example": "They are actors (Onlar aktör), where are they? (onlar nerede?)"
   },
   {
@@ -174,8 +174,8 @@ const INITIAL_WORDS = [
   {
     "no": 29,
     "word": "Her",
-    "meaning": "Ona, ona it (kadınlar için kullanılıyor)",
-    "example": "Mother and her daugher (anne ve kızı), her age (onun yaşı)"
+    "meaning": "Ona, onun, ona ait (kadınlar için kullanılıyor)",
+    "example": "Mother and her daughter (anne ve kızı), her age (onun yaşı)"
   },
   {
     "no": 30,
@@ -469,7 +469,7 @@ const INITIAL_WORDS = [
     "no": 78,
     "word": "Over",
     "meaning": "Fazla, bitmiş, üzerine, ötede (ayrıca cümle içinde kullanımına göre başka anlamları bulunuyor)",
-    "example": "It’s over (bitti), get over something (bir şeyi atlatmak), he must be over fifty (50’nin üzerinde olmalı), a table over there (ötedeki bmasa)"
+    "example": "It’s over (bitti), get over something (bir şeyi atlatmak), he must be over fifty (50’nin üzerinde olmalı), a table over there (ötedeki masa)"
   },
   {
     "no": 79,
@@ -493,7 +493,7 @@ const INITIAL_WORDS = [
     "no": 82,
     "word": "After",
     "meaning": "Sonra, ertesi (ayrıca cümle içinde kullanımına göre başka anlamları bulunuyor)",
-    "example": "Call me later (beni sonra ara), the day after (ertesi gün),"
+    "example": "After school (okuldan sonra), the day after (ertesi gün)"
   },
   {
     "no": 83,
@@ -559,7 +559,7 @@ const INITIAL_WORDS = [
     "no": 93,
     "word": "Want",
     "meaning": "İstemek, arzulamak",
-    "example": "I want a candy (şeker istiyorum), ı want to be an engineer (mühendis olmak istiyorum, I want you (seni arzuluyorum)"
+    "example": "I want a candy (şeker istiyorum), I want to be an engineer (mühendis olmak istiyorum), I want you (seni arzuluyorum)"
   },
   {
     "no": 94,
@@ -600,11 +600,22 @@ const INITIAL_WORDS = [
   {
     "no": 100,
     "word": "Us",
-    "meaning": "Biz (ayrıca US şeklinde ABD kısaltması larak kullanılıyor)",
-    "example": "He like us (O bizi sevdi), she give us a reason to quit (bize bırakmamız için bir neden veriyor)"
+    "meaning": "Bize, bizi (ayrıca US şeklinde ABD kısaltması olarak kullanılıyor)",
+    "example": "He likes us (O bizi sever), she gives us a reason to quit (bize bırakmamız için bir neden veriyor)"
   }
 ];
 
+const CORE_WORDS = INITIAL_WORDS.map(item => ({
+  ...item,
+  id: 'core-' + String(item.no).padStart(3, '0'),
+  deckId: 'core-100',
+  unit: 0,
+  category: '100 Temel Kelime'
+}));
+
 if (typeof window !== 'undefined') {
-  window.INITIAL_WORDS = INITIAL_WORDS;
+  window.INITIAL_WORDS = CORE_WORDS;
+}
+if (typeof module === 'object' && module.exports) {
+  module.exports = CORE_WORDS;
 }

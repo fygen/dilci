@@ -1,0 +1,19 @@
+{
+  "name": "Dilci — Çok Dilli Kelime & Sınav Platformu",
+  "short_name": "Dilci",
+  "description": "Çevrimdışı çalışan, çok dilli, aralıklı tekrar destekli kelime öğrenme ve AUZEF Yabancı Dil I sınav çalışma platformu.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "lang": "tr",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

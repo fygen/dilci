@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#2563eb">
+  <meta name="description" content="Dilci — Çok dilli, çevrimdışı, aralıklı tekrar destekli kelime öğrenme ve AUZEF Yabancı Dil I sınav çalışma platformu.">
+  <title>Dilci — Çok Dilli Kelime &amp; Sınav Platformu</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+
+<div class="container">
+  <!-- Üst Başlık ve Evrensel Kontrol Kartı -->
+  <header class="header-card">
+    <div class="header-top">
+      <div class="header-title">
+        <h1>🎓 <span data-i18n="appTitle">Dilci</span> <span class="lang-chip" id="activeLangChip">🇺🇸 EN → TR</span></h1>
+        <p data-i18n="appSubtitle">Çok dilli, çevrimdışı, aralıklı tekrar destekli kelime ve sınav çalışma platformu.</p>
+      </div>
+
+      <div class="header-utilities">
+        <button type="button" class="btn btn-primary btn-sm" onclick="window.app.openImportModal()">
+          ➕ <span data-i18n="btnImport">İçe Aktar / Yeni Deste</span>
+        </button>
+        <div class="popover-wrap">
+          <button type="button" class="btn btn-sm" id="btnAudioSettings" onclick="window.app.toggleAudioPopover(event)">
+            🔊 <span data-i18n="btnAudioSettings">Ses Ayarı</span>
+          </button>
+          <div class="popover-panel" id="audioPopover">
+            <h4 data-i18n="audioTitle">Seslendirme Ayarları</h4>
+            <div class="form-row">
+              <label for="voiceSelect" data-i18n="audioVoiceLabel">Ses (Web Speech API)</label>
+              <select id="voiceSelect" class="select-input"></select>
+            </div>
+            <div class="form-row">
+              <label for="rateSelect" data-i18n="audioRateLabel">Konuşma Hızı</label>
+              <select id="rateSelect" class="select-input">
+                <option value="0.75">0.75x (Yavaş)</option>
+                <option value="0.9" selected>0.9x (Normal)</option>
+                <option value="1">1.0x</option>
+                <option value="1.15">1.15x (Hızlı)</option>
+              </select>
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="onlineAudioToggle" checked>
+              <span data-i18n="audioOnlineLabel">Online iken gerçek sözlük sesi indir ve önbelleğe al (EN)</span>
+            </label>
+            <div class="audio-cache-row">
+              <span><span data-i18n="audioCacheInfo">Önbellekteki ses dosyası:</span> <strong id="audioCacheCount">0</strong></span>
+              <button type="button" class="btn btn-xs" onclick="window.app.clearAudioCache()" data-i18n="audioClearCache">Temizle</button>
+            </div>
+            <div style="margin-top: 10px; display: flex; justify-content: flex-end;">
+              <button type="button" class="btn btn-sm btn-primary" onclick="window.app.testAudio()" data-i18n="audioTestBtn">Test Et</button>
+            </div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm" id="btnUiLang" data-i18n-title="btnLangTitle" onclick="window.app.toggleUiLang()">TR / EN</button>
+        <button type="button" class="btn btn-sm btn-icon" id="btnTheme" data-i18n-title="btnThemeTitle" onclick="window.app.toggleTheme()">🌙</button>
+        <button type="button" class="btn btn-sm btn-success hidden" id="btnInstallPwa" onclick="window.app.installPwa()">
+          📲 <span data-i18n="btnInstall">Uygulamayı Kur</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Evrensel Deste & Ünite Filtre Çubuğu -->
+    <div class="context-bar">
+      <div class="context-selects">
+        <label class="inline-field">
+          <span data-i18n="deckLabel">Deste:</span>
+          <select id="deckSelect" class="select-input"></select>
+        </label>
+        <label class="inline-field" id="scopeSelectWrap">
+          <span data-i18n="scopeLabel">Kapsam:</span>
+          <select id="scopeSelect" class="select-input"></select>
+        </label>
+      </div>
+
+      <div class="context-metrics">
+        <span class="badge-pill badge-goal" id="globalGoalBadge">🔥 0 / 20</span>
+        <span class="badge-pill badge-due" id="globalDueBadge">⏰ 0 Tekrar</span>
+        <span class="badge-pill badge-new" id="globalNewCount">0 Yeni</span>
+        <span class="badge-pill badge-learning" id="globalLearningCount">0 Tekrar</span>
+        <span class="badge-pill badge-mastered" id="globalMasteredCount">0 Ezberlendi</span>
+      </div>
+    </div>
+
+    <!-- İlerleme Çubuğu -->
+    <div class="progress-wrap" style="margin-top: 12px;">
+      <div class="progress-bar-bg">
+        <div class="progress-bar-fill" id="progressFill"></div>
+      </div>
+      <div class="progress-text" id="progressText">%0</div>
+    </div>
+
+    <!-- Sekme Navigasyonu -->
+    <nav class="tab-nav" id="mainTabNav">
+      <button type="button" class="tab-btn active" data-tab="table" data-i18n="tabTable">📋 Akıllı Tablo</button>
+      <button type="button" class="tab-btn" data-tab="flashcard" data-i18n="tabFlashcard">🎴 Flashcard</button>
+      <button type="button" class="tab-btn" data-tab="quiz" data-i18n="tabQuiz">🎯 Kelime Quizi</button>
+      <button type="button" class="tab-btn" data-tab="exam" id="tabBtnExam" data-i18n="tabExam">📝 Ünite Sınavı</button>
+      <button type="button" class="tab-btn" data-tab="grammar" id="tabBtnGrammar" data-i18n="tabGrammar">📖 Dilbilgisi</button>
+      <button type="button" class="tab-btn" data-tab="stats" data-i18n="tabStats">📊 İstatistikler</button>
+    </nav>
+  </header>
+
+  <!-- ====================================================================== -->
+  <!-- SEKME 1: AKILLI TABLO                                                  -->
+  <!-- ====================================================================== -->
+  <section id="tab-table" class="tab-content active">
+    <div class="table-controls">
+      <div class="table-controls-left">
+        <button type="button" class="btn btn-sm" id="btnDirection" onclick="window.app.toggleDirection()">
+          🔄 <span id="txtDirection">Hedef → Anadil</span>
+        </button>
+        <select id="statusFilterSelect" class="select-input select-sm" onchange="window.app.onTableFilterChange()">
+          <option value="all" data-i18n="statusAll">Tüm Durumlar</option>
+          <option value="new" data-i18n="statusNew">Yeni</option>
+          <option value="due" data-i18n="statusDue">Bugün Tekrar</option>
+          <option value="learning" data-i18n="statusLearning">Tekrar Edilecek</option>
+          <option value="mastered" data-i18n="statusMastered">Ezberlendi</option>
+        </select>
+        <select id="categoryFilterSelect" class="select-input select-sm" onchange="window.app.onTableFilterChange()">
+          <option value="all" data-i18n="categoryAll">Tüm Kategoriler</option>
+        </select>
+        <button type="button" class="btn btn-sm" id="btnToggleMeanings" onclick="window.app.toggleAllMeanings()">
+          👁️ <span id="txtMeaningToggle">Cevapları Göster</span>
+        </button>
+        <button type="button" class="btn btn-sm" id="btnToggleExamples" onclick="window.app.toggleAllExamples()">
+          👁️ <span id="txtExampleToggle">Örnekleri Göster</span>
+        </button>
+        <button type="button" class="btn btn-sm btn-danger" onclick="window.app.clearAllAnswers()">
+          🔄 <span data-i18n="resetAnswers">Cevapları Sıfırla</span>
+        </button>
+      </div>
+
+      <div class="search-box">
+        <span class="search-icon">🔍</span>
+        <input type="text" class="search-input" id="searchInput" data-i18n-placeholder="searchPlaceholder" placeholder="Kelime, anlam veya örnek ara...">
+      </div>
+    </div>
+
+    <div class="table-container">
+      <table class="oe-blog" id="vocabTable">
+        <thead>
+          <tr>
+            <th class="col-no" data-i18n="thNo">No</th>
+            <th class="col-status-dot" data-i18n="thStatus">Durum</th>
+            <th class="col-unit" data-i18n="thUnit">Ünite / Kat.</th>
+            <th class="col-word" id="thPrompt">Hedef Kelime</th>
+            <th class="col-input" data-i18n="thInput">Cevabınız</th>
+            <th class="col-meaning" id="thAnswer">Doğru Anlam</th>
+            <th class="col-example" id="thExample" data-i18n="thExample">Örnek Kullanım</th>
+            <th class="col-actions" data-i18n="thActions">İşlem</th>
+          </tr>
+        </thead>
+        <tbody id="vocabTableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- SEKME 2: 3D FLASHCARD MODU                                             -->
+  <!-- ====================================================================== -->
+  <section id="tab-flashcard" class="tab-content">
+    <div class="flashcard-view">
+      <div class="fc-meta">
+        <div class="button-group" id="fcFilterGroup">
+          <button type="button" class="btn btn-sm active-pill" data-fc-filter="all" onclick="window.app.initFlashcards('all')" data-i18n="fcAll">Tümü</button>
+          <button type="button" class="btn btn-sm" data-fc-filter="due" onclick="window.app.initFlashcards('due')" data-i18n="fcDue">Bugün Tekrar</button>
+          <button type="button" class="btn btn-sm" data-fc-filter="learning" onclick="window.app.initFlashcards('learning')" data-i18n="fcLearning">Tekrar Listesi</button>
+          <button type="button" class="btn btn-sm" data-fc-filter="new" onclick="window.app.initFlashcards('new')" data-i18n="fcNew">Yeni</button>
+        </div>
+        <div class="fc-meta-right">
+          <button type="button" class="btn btn-sm" onclick="window.app.shuffleFlashcards()">🔀 <span data-i18n="fcShuffle">Karıştır</span></button>
+          <button type="button" class="btn btn-sm" onclick="window.app.toggleDirection()">🔄 <span id="fcDirLabel">Hedef → Anadil</span></button>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="fcAutoSpeak" checked>
+            <span data-i18n="fcAutoSpeak">Otomatik Ses</span>
+          </label>
+          <span id="fcCounter" class="fc-counter">0 / 0</span>
+        </div>
+      </div>
+
+      <div class="card-scene" id="fcScene" onclick="window.app.flipFlashcard()">
+        <div class="flashcard" id="fcCard">
+          <div class="card-face card-front">
+            <span class="badge-pill fc-badge" id="fcStatusBadge">Yeni</span>
+            <span class="fc-unit-badge" id="fcUnitBadge"></span>
+            <div class="fc-word" id="fcFrontText">Word</div>
+            <button type="button" class="fc-listen-btn" id="fcListenFrontBtn" onclick="event.stopPropagation(); window.app.speakCurrentFlashcard('front')">
+              🔊 <span data-i18n="fcListen">Telaffuz Et</span>
+            </button>
+            <div class="fc-hint" data-i18n="fcFlipHint">Kartı çevirmek için tıklayın veya [Boşluk] tuşuna basın</div>
+          </div>
+
+          <div class="card-face card-back">
+            <span class="fc-unit-badge" id="fcBackUnitBadge"></span>
+            <div class="fc-meaning" id="fcBackText">Türkçe Anlamı</div>
+            <div class="fc-example" id="fcExample"></div>
+            <button type="button" class="fc-listen-btn" style="margin-top: 14px;" onclick="event.stopPropagation(); window.app.speakCurrentFlashcard('target')">
+              🔊 <span data-i18n="fcListen">Telaffuz Et</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div id="fcEmptyMsg" class="empty-state hidden">
+        <h3 id="fcEmptyTitle" data-i18n="fcDoneTitle">Oturum Tamamlandı!</h3>
+        <p id="fcEmptyDesc" data-i18n="fcEmpty">Bu filtrede gösterilecek kart kalmadı. Harika!</p>
+        <button type="button" class="btn btn-primary" style="margin-top: 12px;" onclick="window.app.initFlashcards('all')" data-i18n="fcRestart">Desteyi Yeniden Başlat</button>
+      </div>
+
+      <div class="fc-controls" id="fcControls">
+        <button type="button" class="btn" onclick="window.app.prevFlashcard()">⬅️ <span data-i18n="fcPrev">Önceki</span></button>
+        <div class="fc-feedback-group">
+          <button type="button" class="btn btn-again" onclick="window.app.rateFlashcard('again')">❌ <span data-i18n="fcAgain">Bilmedim (1 / Z)</span></button>
+          <button type="button" class="btn btn-hard" onclick="window.app.rateFlashcard('hard')">🤔 <span data-i18n="fcHard">Zor (2)</span></button>
+          <button type="button" class="btn btn-easy" onclick="window.app.rateFlashcard('good')">✅ <span data-i18n="fcGood">Biliyorum (3 / K)</span></button>
+        </div>
+        <button type="button" class="btn" onclick="window.app.nextFlashcard()"><span data-i18n="fcNext">Sonraki</span> ➡️</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- SEKME 3: HIZLI KELİME QUİZİ                                            -->
+  <!-- ====================================================================== -->
+  <section id="tab-quiz" class="tab-content">
+    <div class="quiz-view">
+      <div class="panel-card quiz-setup-bar">
+        <label class="inline-field">
+          <span data-i18n="quizModeLabel">Tür:</span>
+          <select id="quizModeSelect" class="select-input select-sm">
+            <option value="mc" data-i18n="quizModeMc">Çoktan Seçmeli</option>
+            <option value="type" data-i18n="quizModeType">Yazarak Test</option>
+          </select>
+        </label>
+        <label class="inline-field">
+          <span data-i18n="quizFocusLabel">Odak:</span>
+          <select id="quizFocusSelect" class="select-input select-sm">
+            <option value="all" data-i18n="quizFocusAll">Tüm Kelimeler</option>
+            <option value="weak" data-i18n="quizFocusWeak">Zayıf &amp; Tekrar</option>
+            <option value="due" data-i18n="quizFocusDue">Bugün Tekrar</option>
+            <option value="new" data-i18n="quizFocusNew">Yeni Kelimeler</option>
+          </select>
+        </label>
+        <label class="inline-field">
+          <span data-i18n="quizCountLabel">Soru:</span>
+          <select id="quizCountSelect" class="select-input select-sm">
+            <option value="10" selected>10</option>
+            <option value="20">20</option>
+            <option value="30">30</option>
+          </select>
+        </label>
+        <button type="button" class="btn btn-sm" onclick="window.app.toggleDirection()">🔄 <span id="quizDirLabel">Hedef → Anadil</span></button>
+        <button type="button" class="btn btn-sm btn-primary" onclick="window.app.startQuizFromControls()">▶ <span data-i18n="quizStart">Başlat</span></button>
+      </div>
+
+      <div class="quiz-card" id="quizPlayingView">
+        <div class="quiz-header">
+          <span class="muted-strong" id="quizCounter">Soru 0 / 0</span>
+          <span class="quiz-unit-tag" id="quizUnitTag"></span>
+          <span class="quiz-score-badge" id="quizScore">Skor: 0</span>
+        </div>
+
+        <div class="quiz-question-box">
+          <div class="quiz-label" id="quizLabel">Bu ifadenin anlamı nedir?</div>
+          <div class="quiz-target-word">
+            <span id="quizTargetWord">Word</span>
+            <button type="button" class="btn-audio" id="quizAudioBtn" onclick="window.app.speakQuizPrompt()">🔊</button>
+          </div>
+        </div>
+
+        <div class="quiz-options" id="quizOptions"></div>
+
+        <div class="quiz-typing-wrap hidden" id="quizTypingWrap">
+          <input type="text" id="quizTypeInput" class="student-input quiz-type-input" placeholder="Cevabınızı yazın ve Enter'a basın...">
+          <button type="button" class="btn btn-primary" id="quizCheckBtn" onclick="window.app.checkTypingQuiz()" data-i18n="quizCheck">Kontrol Et</button>
+        </div>
+
+        <div class="quiz-feedback" id="quizFeedback"></div>
+        <div style="text-align: center; margin-top: 12px;">
+          <button type="button" class="btn btn-primary hidden" id="quizNextBtn" onclick="window.app.nextQuizQuestion()" data-i18n="quizNext">Sonraki Soru</button>
+        </div>
+      </div>
+
+      <div class="quiz-card quiz-result-card hidden" id="quizResultView">
+        <h2 data-i18n="quizResultTitle">Test Tamamlandı!</h2>
+        <div class="quiz-result-score" id="quizFinalScore">%0</div>
+        <p class="muted" id="quizFinalDetail" style="margin-bottom: 18px;"></p>
+        <div id="quizMissedList" class="missed-list"></div>
+        <div class="button-row-center">
+          <button type="button" class="btn btn-danger hidden" id="quizRetryWrongBtn" onclick="window.app.retryMissedQuiz()" data-i18n="quizRetryWrong">Yanlışları Hemen Tekrar Et</button>
+          <button type="button" class="btn btn-primary" onclick="window.app.startQuizFromControls()" data-i18n="quizNewTest">Yeni Quiz Başlat</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- SEKME 4: RESMİ AUZEF ÜNİTE SINAVI (70 SORU)                           -->
+  <!-- ====================================================================== -->
+  <section id="tab-exam" class="tab-content">
+    <div class="exam-view">
+      <div class="panel-card">
+        <div class="panel-header-inline">
+          <h2 data-i18n="examTitle">AUZEF Resmi Ünite Sınavları (70 Soru)</h2>
+          <span class="badge-pill badge-mastered" id="examOverallBadge">0 / 70</span>
+        </div>
+        <div class="exam-modes">
+          <button type="button" class="btn btn-sm btn-primary" onclick="window.app.startExam('unit')" data-i18n="examUnitBtn">Ünite Testi (5 Soru)</button>
+          <button type="button" class="btn btn-sm" onclick="window.app.startExam('vize')" data-i18n="examVizeBtn">Vize Denemesi (Ü1–7, 20 Soru)</button>
+          <button type="button" class="btn btn-sm" onclick="window.app.startExam('final')" data-i18n="examFinalBtn">Final Denemesi (Ü1–14, 20 Soru)</button>
+          <button type="button" class="btn btn-sm" onclick="window.app.startExam('full')" data-i18n="examFullBtn">Tam Tarama (70 Soru)</button>
+          <button type="button" class="btn btn-sm btn-danger" onclick="window.app.startExam('wrong')" id="examWrongBtn" data-i18n="examWrongBtn">Yanlışlarımı Tekrar Çöz</button>
+        </div>
+      </div>
+
+      <div class="quiz-card" id="examPlayingView">
+        <div class="quiz-header">
+          <span class="muted-strong" id="examCounter">Soru 1 / 5</span>
+          <span class="quiz-unit-tag" id="examUnitTag">Ünite 1</span>
+          <span class="quiz-score-badge" id="examScore">Skor: 0</span>
+        </div>
+
+        <div class="exam-question-stem" id="examQuestionText"></div>
+        <div class="exam-question-prompt" id="examPromptTr"></div>
+
+        <div class="exam-options" id="examOptions"></div>
+
+        <div class="exam-hint-wrap">
+          <button type="button" class="btn btn-xs" onclick="window.app.toggleExamGrammarHint()">
+            📖 <span data-i18n="examGrammarHint">Dilbilgisi İpucunu Göster</span>
+          </button>
+          <div class="exam-hint-box hidden" id="examGrammarHintBox"></div>
+        </div>
+
+        <div class="quiz-feedback" id="examFeedback"></div>
+        <div class="exam-nav-row">
+          <button type="button" class="btn btn-primary hidden" id="examNextBtn" onclick="window.app.nextExamQuestion()" data-i18n="quizNext">Sonraki Soru</button>
+        </div>
+      </div>
+
+      <div class="quiz-card quiz-result-card hidden" id="examResultView">
+        <h2 data-i18n="examResultTitle">Sınav Sonucu</h2>
+        <div class="quiz-result-score" id="examFinalScore">%0</div>
+        <p class="muted" id="examFinalDetail" style="margin-bottom: 16px;"></p>
+        <h3 style="font-size: 0.95rem; margin-bottom: 10px;" data-i18n="examBreakdown">Ünite Bazlı Kırılım</h3>
+        <div id="examBreakdown" class="breakdown-grid"></div>
+        <div class="button-row-center" style="margin-top: 18px;">
+          <button type="button" class="btn btn-danger hidden" id="examRetryWrongBtn" onclick="window.app.startExam('wrong')" data-i18n="examWrongBtn">Yanlışlarımı Tekrar Çöz</button>
+          <button type="button" class="btn btn-primary" onclick="window.app.startExam('vize')" data-i18n="examVizeBtn">Vize Denemesi (Ü1–7, 20 Soru)</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- SEKME 5: HIZLI DİLBİLGİSİ (14 ÜNİTE)                                  -->
+  <!-- ====================================================================== -->
+  <section id="tab-grammar" class="tab-content">
+    <div class="panel-card" style="margin-bottom: 16px;">
+      <div class="panel-header-inline">
+        <h2 data-i18n="grammarTitle">AUZEF Hızlı Dilbilgisi Özetleri</h2>
+        <span class="muted" id="grammarScopeLabel">14 Ünite</span>
+      </div>
+    </div>
+    <div class="grammar-list" id="grammarList"></div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- SEKME 6: İSTATİSTİKLER & DESTE YÖNETİMİ                                -->
+  <!-- ====================================================================== -->
+  <section id="tab-stats" class="tab-content">
+    <div class="stats-grid">
+      <div class="stat-card">
+        <h3 data-i18n="statsTotal">Toplam Kelime</h3>
+        <div class="stat-number" id="statTotalWords">0</div>
+      </div>
+      <div class="stat-card mastered">
+        <h3 data-i18n="statsMastered">Ezberlenenler</h3>
+        <div class="stat-number" id="statMastered">0</div>
+      </div>
+      <div class="stat-card learning">
+        <h3 data-i18n="statsLearning">Tekrar Edilecekler</h3>
+        <div class="stat-number" id="statLearning">0</div>
+      </div>
+      <div class="stat-card due">
+        <h3 data-i18n="statsDue">Bugün Tekrar</h3>
+        <div class="stat-number" id="statDue">0</div>
+      </div>
+      <div class="stat-card new">
+        <h3 data-i18n="statsNew">Yeni</h3>
+        <div class="stat-number" id="statNew">0</div>
+      </div>
+      <div class="stat-card streak">
+        <h3 data-i18n="statsStreak">Günlük Seri</h3>
+        <div class="stat-number" id="statStreak">0</div>
+      </div>
+    </div>
+
+    <div class="panel-card" id="unitMasterySection" style="margin-bottom: 18px;">
+      <div class="panel-header-inline">
+        <h3 data-i18n="statsUnitMap">Ünite Hakimiyet Haritası (AUZEF)</h3>
+      </div>
+      <div class="unit-map-grid" id="unitMapGrid"></div>
+    </div>
+
+    <div class="two-col-stats">
+      <div class="panel-card">
+        <div class="panel-header-inline">
+          <h3 data-i18n="statsWeakWords">En Çok Zorlanılan Kelimeler</h3>
+          <button type="button" class="btn btn-xs btn-primary" onclick="window.app.practiceWeakWords()" data-i18n="statsPracticeWeak">Zayıf Kelimelerle Flashcard</button>
+        </div>
+        <div id="weakWordsList" class="weak-list"></div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header-inline">
+          <h3 data-i18n="statsDecksTitle">Deste Yönetimi</h3>
+          <button type="button" class="btn btn-xs btn-primary" onclick="window.app.openImportModal(true)">+ <span data-i18n="btnImport">Yeni Deste</span></button>
+        </div>
+        <div id="decksList" class="decks-list"></div>
+      </div>
+    </div>
+
+    <div class="panel-card" style="margin-top: 18px;">
+      <h3 style="margin-bottom: 12px;" data-i18n="statsBackupTitle">Veri ve Yedekleme (Offline)</h3>
+      <div class="button-row-left">
+        <button type="button" class="btn btn-sm btn-primary" onclick="window.app.exportFullBackup()">📥 <span data-i18n="statsExportBackup">Tam Yedek İndir (.json)</span></button>
+        <label class="btn btn-sm" style="cursor: pointer;">
+          📤 <span data-i18n="statsImportBackup">Yedekten Geri Yükle (.json)</span>
+          <input type="file" id="backupFileInput" accept=".json,application/json" style="display: none;" onchange="window.app.importFullBackupFile(this)">
+        </label>
+        <button type="button" class="btn btn-sm btn-danger" onclick="window.app.resetAllProgress()">🗑️ <span data-i18n="statsResetProgress">İlerlemeyi Sıfırla</span></button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- ======================================================================== -->
+<!-- AKILLI İÇE AKTAR & YENİ DESTE MODALI                                     -->
+<!-- ======================================================================== -->
+<div class="modal-backdrop" id="importModal" onclick="if(event.target === this) window.app.closeImportModal()">
+  <div class="modal modal-lg">
+    <div class="modal-header">
+      <h2>➕ <span data-i18n="modalImportTitle">Akıllı İçe Aktar &amp; Yeni Deste</span></h2>
+      <button type="button" class="modal-close" onclick="window.app.closeImportModal()">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <label for="importDestSelect" data-i18n="modalDestLabel">Hedef Deste</label>
+        <select id="importDestSelect" class="select-input" onchange="window.app.onImportDestChange()"></select>
+      </div>
+
+      <div id="newDeckFields" class="new-deck-box hidden">
+        <div class="form-row">
+          <label for="newDeckName" data-i18n="modalDeckName">Deste Adı</label>
+          <input type="text" id="newDeckName" class="text-input" data-i18n-placeholder="modalDeckNamePh" placeholder="Örn: Almanca A1 Fiiller">
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="newDeckTargetLang" data-i18n="modalTargetLang">Hedef Dil</label>
+            <select id="newDeckTargetLang" class="select-input"></select>
+          </div>
+          <div class="form-row">
+            <label for="newDeckNativeLang" data-i18n="modalNativeLang">Anadil</label>
+            <select id="newDeckNativeLang" class="select-input"></select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="newDeckCustomCode" data-i18n="modalCustomLang">Özel BCP-47 kodu (opsiyonel)</label>
+          <input type="text" id="newDeckCustomCode" class="text-input" placeholder="Örn: ca-ES, no-NO, fi-FI">
+        </div>
+      </div>
+
+      <div class="dropzone" id="importDropzone" onclick="document.getElementById('importFileInput').click()">
+        <div>📂 <span data-i18n="modalDropHint">CSV, TSV, TXT veya JSON dosyasını buraya sürükleyin ya da seçin</span></div>
+        <input type="file" id="importFileInput" accept=".csv,.tsv,.txt,.json,text/csv,text/plain,application/json" style="display: none;" onchange="window.app.handleImportFile(this.files[0])">
+      </div>
+
+      <div class="form-row" style="margin-top: 12px;">
+        <label for="importInput" data-i18n="modalPasteLabel">Veya web sitesinden tablo / liste yapıştırın:</label>
+        <textarea id="importInput" class="bulk-textarea" data-i18n-placeholder="modalPastePh" placeholder="Web sitesi tablosu, Excel (Tab), Markdown (|), Quizlet, ChatGPT listesi, CSV, &quot;;&quot; veya &quot;:&quot; desteklenir..."></textarea>
+      </div>
+
+      <div id="importPreviewSection" class="preview-section hidden">
+        <div class="preview-header">
+          <span><strong data-i18n="modalPreviewTitle">Önizleme</strong>: <span id="previewMeta"></span></span>
+          <button type="button" class="btn btn-xs" onclick="window.app.swapImportPreview()">⇄ <span data-i18n="modalSwapCols">Kelime / Anlam Yer Değiştir</span></button>
+        </div>
+        <div class="preview-table-wrap">
+          <table class="preview-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th data-i18n="thPromptTarget">Kelime</th>
+                <th data-i18n="thPromptNative">Anlam</th>
+                <th data-i18n="thExample">Örnek</th>
+              </tr>
+            </thead>
+            <tbody id="importPreviewBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="window.app.closeImportModal()" data-i18n="modalCancel">İptal</button>
+      <button type="button" class="btn btn-primary" onclick="window.app.saveImportData()" data-i18n="modalSave">Kaydet ve Ekle</button>
+    </div>
+  </div>
+</div>
+
+<!-- Bildirim Toast -->
+<div class="toast" id="toast"></div>
+
+<!-- Modüler Script Yükleme Sırası -->
+<script src="./js/data/languages.js"></script>
+<script src="./js/data/auzef-words.js"></script>
+<script src="./js/data/auzef-exam.js"></script>
+<script src="./js/data/auzef-grammar.js"></script>
+<script src="./js/words.js"></script>
+<script src="./js/i18n.js"></script>
+<script src="./js/db.js"></script>
+<script src="./js/srs.js"></script>
+<script src="./js/similarity.js"></script>
+<script src="./js/tts.js"></script>
+<script src="./js/importer.js"></script>
+<script src="./js/app.js"></script>
+
+</body>
+</html>

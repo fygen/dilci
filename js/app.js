@@ -1,770 +1,1759 @@
 /**
- * js/app.js - İnteraktif İngilizce Öğrenme Platformu Ana Motoru
- * Sekme yönetimi, Akıllı Tablo, 3D Flashcard, Quiz, Sesli Telaffuz ve Spaced Repetition
+ * js/app.js - Dilci Ana Uygulama Motoru
+ * Çok dilli deste yönetimi, IndexedDB/SRS, Hibrit TTS, Akıllı Tablo (Blur mask),
+ * 3D Flashcard, Kelime Quizi (Çoktan seçmeli + Yazarak), Resmi AUZEF Ünite Sınavı,
+ * Dilbilgisi Özetleri, İstatistik Haritası ve Akıllı İçe Aktarma.
  */
-
 (function () {
   'use strict';
 
-  // LocalStorage Anahtarları
-  const STORAGE_KEYS = {
-    CUSTOM_WORDS: 'vocab_custom_words_v2',
-    ANSWERS: 'vocab_user_answers_v2',
-    STATS: 'vocab_word_stats_v2',
-    SETTINGS: 'vocab_settings_v2'
-  };
+  const BUILT_IN_DECKS = [
+    {
+      id: 'auzef-yd1',
+      name: 'AUZEF Yabancı Dil I (Ü1–14)',
+      targetLang: 'en-US',
+      nativeLang: 'tr-TR',
+      description: 'İstanbul Üniversitesi AUZEF Yabancı Dil I — 14 ünite kelime, 70 resmi soru, 14 dilbilgisi özeti',
+      isBuiltIn: true,
+      hasExam: true,
+      hasGrammar: true
+    },
+    {
+      id: 'core-100',
+      name: '100 Temel Kelime',
+      targetLang: 'en-US',
+      nativeLang: 'tr-TR',
+      description: 'En sık kullanılan 100 İngilizce kelime',
+      isBuiltIn: true,
+      hasExam: false,
+      hasGrammar: false
+    }
+  ];
 
-  // Uygulama Durumu (State)
   const state = {
-    words: [],
-    answers: {},
-    stats: {}, // { [no]: { status: 'new' | 'learning' | 'mastered', correctCount: 0, wrongCount: 0 } }
+    uiLang: 'tr',
+    theme: 'light',
+    activeDeckId: 'auzef-yd1',
+    scope: 'all', // 'all' | 'vize' | 'final' | 'unit:N' | 'cat:NAME'
+    direction: 't2n', // 't2n' (Hedef -> Anadil) | 'n2t' (Anadil -> Hedef)
     activeTab: 'table',
+    statusFilter: 'all',
+    categoryFilter: 'all',
+    searchQuery: '',
     isMeaningsVisible: false,
     isExamplesVisible: false,
-    
-    // Flashcard Durumu
+    revealedRows: new Set(),
+
+    customDecks: [],
+    customWords: [],
+    progressMap: {}, // wordId -> progress object
+    answersMap: {},  // `${wordId}:${dir}` -> string
+    examStatsMap: {}, // questionId -> stats object
+    dailyActivity: null,
+
     flashcard: {
-      currentIndex: 0,
-      filter: 'all', // 'all' | 'new' | 'learning' | 'mastered'
-      activeDeck: [],
+      filter: 'all',
+      deck: [],
+      index: 0,
       isFlipped: false
     },
 
-    // Quiz Durumu
     quiz: {
+      mode: 'mc',
       questions: [],
-      currentIndex: 0,
+      index: 0,
       score: 0,
-      total: 10,
-      answered: false
-    }
+      answered: false,
+      missedItems: []
+    },
+
+    exam: {
+      mode: 'unit',
+      questions: [],
+      index: 0,
+      score: 0,
+      answered: false,
+      results: [], // { question, correct }
+      wrongIds: []
+    },
+
+    importPreviewRows: [],
+    deferredInstallPrompt: null
   };
 
   // ==========================================================================
-  // BAŞLATMA (INIT)
+  // INITIALIZATION
   // ==========================================================================
   document.addEventListener('DOMContentLoaded', () => {
-    initApp();
+    initApp().catch(err => console.error('Init error:', err));
   });
 
-  function initApp() {
-    loadStoredData();
-    setupNavigation();
-    setupTableListeners();
-    setupKeyboardShortcuts();
-    
-    // Tabloyu ilk kez çiz
+  async function initApp() {
+    await window.DilciDB.openDB();
+    await window.DilciDB.migrateLegacyV2();
+
+    // Load settings
+    state.uiLang = await window.DilciDB.getMeta('uiLang', 'tr');
+    state.theme = await window.DilciDB.getMeta('theme', 'light');
+    state.activeDeckId = await window.DilciDB.getMeta('activeDeckId', 'auzef-yd1');
+    const ttsRate = await window.DilciDB.getMeta('ttsRate', 0.9);
+    const onlineAudio = await window.DilciDB.getMeta('onlineAudio', true);
+    const voicesByLang = await window.DilciDB.getMeta('ttsVoicesByLang', {});
+    const savedActivity = await window.DilciDB.getMeta('dailyActivity', null);
+    state.dailyActivity = window.SRS.normalizeDailyActivity(savedActivity);
+
+    window.TTS.configure({ rate: Number(ttsRate) || 0.9, onlineAudio: onlineAudio !== false, voicesByLang: voicesByLang || {} });
+
+    // Load data stores
+    const [decks, words, progressList, answerList, examList] = await Promise.all([
+      window.DilciDB.getAll('decks'),
+      window.DilciDB.getAll('words'),
+      window.DilciDB.getAll('progress'),
+      window.DilciDB.getAll('answers'),
+      window.DilciDB.getAll('examStats')
+    ]);
+
+    state.customDecks = decks || [];
+    state.customWords = words || [];
+    state.progressMap = {};
+    (progressList || []).forEach(p => { state.progressMap[p.wordId] = p; });
+    state.answersMap = {};
+    (answerList || []).forEach(a => { state.answersMap[a.key] = a.value; });
+    state.examStatsMap = {};
+    (examList || []).forEach(e => { state.examStatsMap[e.questionId] = e; });
+
+    // Validate activeDeckId
+    if (state.activeDeckId !== 'all' && !getAllDecks().some(d => d.id === state.activeDeckId)) {
+      state.activeDeckId = 'auzef-yd1';
+    }
+
+    // Apply theme & i18n
+    applyTheme();
+    window.I18N.setLang(state.uiLang);
+    window.I18N.apply();
+
+    // Sync audio UI
+    const rateSel = document.getElementById('rateSelect');
+    if (rateSel) rateSel.value = String(window.TTS.getSettings().rate);
+    const onlineToggle = document.getElementById('onlineAudioToggle');
+    if (onlineToggle) onlineToggle.checked = window.TTS.getSettings().onlineAudio;
+    populateLanguageSelects();
+    populateVoiceSelect();
+    window.TTS.onVoicesChanged(() => populateVoiceSelect());
+    refreshAudioCacheCount();
+
+    setupEventListeners();
+    registerServiceWorker();
+
+    renderSelectors();
+    updateContextTabVisibility();
+    updateDirectionUI();
+    updateColumnToggleButtons();
     renderTable();
     updateGlobalStats();
   }
 
-  // Verileri LocalStorage ve words.js'ten yükleme
-  function loadStoredData() {
-    const initial = (typeof window.INITIAL_WORDS !== 'undefined') ? window.INITIAL_WORDS : [];
-    
-    // Kullanıcının sonradan eklediği kelimeler
-    try {
-      const savedCustom = localStorage.getItem(STORAGE_KEYS.CUSTOM_WORDS);
-      const customWords = savedCustom ? JSON.parse(savedCustom) : [];
-      state.words = [...initial, ...customWords];
-    } catch (e) {
-      state.words = [...initial];
+  function registerServiceWorker() {
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.protocol === 'http:')) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
-
-    // Kullanıcının yazdığı cevaplar
-    try {
-      const savedAnswers = localStorage.getItem(STORAGE_KEYS.ANSWERS);
-      state.answers = savedAnswers ? JSON.parse(savedAnswers) : {};
-    } catch (e) {
-      state.answers = {};
-    }
-
-    // Kelime öğrenme durumları (Spaced Repetition)
-    try {
-      const savedStats = localStorage.getItem(STORAGE_KEYS.STATS);
-      state.stats = savedStats ? JSON.parse(savedStats) : {};
-    } catch (e) {
-      state.stats = {};
-    }
-
-    // Başlangıç gizlilik durumunu HTML'deki başlıklardan oku
-    const thMeaning = document.getElementById('thMeaning');
-    const thExample = document.getElementById('thExample');
-    if (thMeaning) state.isMeaningsVisible = !thMeaning.classList.contains('hidden');
-    if (thExample) state.isExamplesVisible = !thExample.classList.contains('hidden');
-    updateColumnToggleButtons();
-  }
-
-  // ==========================================================================
-  // SESLİ TELAFFUZ (WEB SPEECH API)
-  // ==========================================================================
-  function speakWord(word, lang = 'en-US') {
-    if (!('speechSynthesis' in window)) {
-      showToast('Tarayıcınız sesli telaffuzu desteklemiyor.');
-      return;
-    }
-    window.speechSynthesis.cancel(); // Önceki sesi durdur
-    const cleanWord = word.replace(/\(.*?\)/g, '').trim();
-    const utterance = new SpeechSynthesisUtterance(cleanWord);
-    utterance.lang = lang;
-    utterance.rate = 0.9; // Biraz daha anlaşılır, hafif yavaş okuma
-    window.speechSynthesis.speak(utterance);
-  }
-
-  // ==========================================================================
-  // SEKME NAVİGASYONU
-  // ==========================================================================
-  function setupNavigation() {
-    const tabBtns = document.querySelectorAll('.tab-btn');
-    tabBtns.forEach(btn => {
-      btn.addEventListener('click', () => {
-        const targetTab = btn.getAttribute('data-tab');
-        switchTab(targetTab);
-      });
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      state.deferredInstallPrompt = e;
+      const btn = document.getElementById('btnInstallPwa');
+      if (btn) btn.classList.remove('hidden');
     });
+  }
+
+  async function installPwa() {
+    if (!state.deferredInstallPrompt) return;
+    state.deferredInstallPrompt.prompt();
+    try { await state.deferredInstallPrompt.userChoice; } catch (e) {}
+    state.deferredInstallPrompt = null;
+    const btn = document.getElementById('btnInstallPwa');
+    if (btn) btn.classList.add('hidden');
+  }
+
+  // ==========================================================================
+  // DATA HELPERS
+  // ==========================================================================
+  function getAllDecks() {
+    return [...BUILT_IN_DECKS, ...state.customDecks];
+  }
+
+  function getDeckById(deckId) {
+    return getAllDecks().find(d => d.id === deckId) || BUILT_IN_DECKS[0];
+  }
+
+  function getWordsForDeckId(deckId) {
+    if (deckId === 'auzef-yd1') {
+      const custom = state.customWords.filter(w => w.deckId === 'auzef-yd1');
+      return [...(window.AUZEF_WORDS || []), ...custom];
+    }
+    if (deckId === 'core-100') {
+      const custom = state.customWords.filter(w => w.deckId === 'core-100');
+      return [...(window.INITIAL_WORDS || []), ...custom];
+    }
+    if (deckId === 'all') {
+      return [...(window.AUZEF_WORDS || []), ...(window.INITIAL_WORDS || []), ...state.customWords];
+    }
+    return state.customWords.filter(w => w.deckId === deckId);
+  }
+
+  function getActiveLangMeta() {
+    const deck = state.activeDeckId === 'all' ? BUILT_IN_DECKS[0] : getDeckById(state.activeDeckId);
+    const target = window.getLanguage(deck.targetLang || 'en-US');
+    const native = window.getLanguage(deck.nativeLang || 'tr-TR');
+    return { target, native };
+  }
+
+  function getScopedWords() {
+    const deckWords = getWordsForDeckId(state.activeDeckId);
+    const sc = state.scope;
+    if (sc === 'all') return deckWords;
+    if (sc === 'vize') return deckWords.filter(w => w.unit >= 1 && w.unit <= 7);
+    if (sc === 'final') return deckWords.filter(w => w.unit >= 8 && w.unit <= 14);
+    if (sc.startsWith('unit:')) {
+      const u = Number(sc.slice(5));
+      return deckWords.filter(w => w.unit === u);
+    }
+    if (sc.startsWith('cat:')) {
+      const cat = sc.slice(4);
+      return deckWords.filter(w => (w.category || '') === cat);
+    }
+    return deckWords;
+  }
+
+  function getProgress(wordId) {
+    return state.progressMap[wordId] || window.SRS.createEmptyProgress(wordId);
+  }
+
+  async function saveReview(wordId, quality) {
+    const updated = window.SRS.recordReview(getProgress(wordId), quality);
+    state.progressMap[wordId] = updated;
+    await window.DilciDB.put('progress', updated);
+
+    state.dailyActivity = window.SRS.updateDailyActivity(state.dailyActivity);
+    await window.DilciDB.setMeta('dailyActivity', state.dailyActivity);
+    updateGlobalStats();
+    return updated;
+  }
+
+  function hasExamPack() {
+    return state.activeDeckId === 'auzef-yd1' || state.activeDeckId === 'all';
+  }
+
+  function fisherYates(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  // ==========================================================================
+  // EVENT LISTENERS & NAVIGATION
+  // ==========================================================================
+  function setupEventListeners() {
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+    });
+
+    document.getElementById('deckSelect').addEventListener('change', async (e) => {
+      state.activeDeckId = e.target.value;
+      state.scope = 'all';
+      state.categoryFilter = 'all';
+      state.revealedRows.clear();
+      await window.DilciDB.setMeta('activeDeckId', state.activeDeckId);
+      renderSelectors();
+      updateContextTabVisibility();
+      populateVoiceSelect();
+      refreshActiveTab();
+      updateGlobalStats();
+    });
+
+    document.getElementById('scopeSelect').addEventListener('change', (e) => {
+      state.scope = e.target.value;
+      state.categoryFilter = 'all';
+      state.revealedRows.clear();
+      populateCategoryFilter();
+      refreshActiveTab();
+      updateGlobalStats();
+    });
+
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      state.searchQuery = e.target.value || '';
+      renderTable();
+    });
+
+    // Audio controls
+    document.getElementById('rateSelect').addEventListener('change', async (e) => {
+      const rate = Number(e.target.value) || 0.9;
+      window.TTS.configure({ rate });
+      await window.DilciDB.setMeta('ttsRate', rate);
+    });
+
+    document.getElementById('voiceSelect').addEventListener('change', async (e) => {
+      const { target } = getActiveLangMeta();
+      const map = Object.assign({}, window.TTS.getSettings().voicesByLang);
+      map[target.code] = e.target.value;
+      window.TTS.configure({ voicesByLang: map });
+      await window.DilciDB.setMeta('ttsVoicesByLang', map);
+    });
+
+    document.getElementById('onlineAudioToggle').addEventListener('change', async (e) => {
+      window.TTS.configure({ onlineAudio: e.target.checked });
+      await window.DilciDB.setMeta('onlineAudio', e.target.checked);
+    });
+
+    // Close popover when clicking outside
+    document.addEventListener('click', (e) => {
+      const pop = document.getElementById('audioPopover');
+      const wrap = e.target.closest('.popover-wrap');
+      if (pop && !wrap) pop.classList.remove('open');
+    });
+
+    // Smart paste HTML table detection
+    const importTa = document.getElementById('importInput');
+    if (importTa) {
+      importTa.addEventListener('paste', (e) => {
+        const html = e.clipboardData ? e.clipboardData.getData('text/html') : '';
+        if (html && /<table/i.test(html)) {
+          const parsed = window.Importer.parseHtmlTable(html);
+          if (parsed.rows.length > 0) {
+            e.preventDefault();
+            const tsv = parsed.rows.map(r => [r.word, r.meaning, r.example].filter((v, idx) => idx < 2 || v).join('\t')).join('\n');
+            importTa.value = tsv;
+            setImportPreview(parsed.format, parsed.rows, parsed.skipped);
+            return;
+          }
+        }
+        setTimeout(() => runImportPreviewFromTextarea(), 20);
+      });
+      importTa.addEventListener('input', () => runImportPreviewFromTextarea());
+    }
+
+    // Drag & Drop zone
+    const dz = document.getElementById('importDropzone');
+    if (dz) {
+      dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+      dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+      dz.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dz.classList.remove('dragover');
+        const file = e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files[0] : null;
+        if (file) handleImportFile(file);
+      });
+    }
+
+    // Typing quiz enter key
+    const qt = document.getElementById('quizTypeInput');
+    if (qt) {
+      qt.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (state.quiz.answered) nextQuizQuestion();
+          else checkTypingQuiz();
+        }
+      });
+    }
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+      if (document.getElementById('importModal').classList.contains('active')) return;
+
+      if (state.activeTab === 'flashcard') {
+        if (e.code === 'Space' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault(); flipFlashcard();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault(); nextFlashcard();
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault(); prevFlashcard();
+        } else if (e.key === '1' || e.key.toLowerCase() === 'z') {
+          rateFlashcard('again');
+        } else if (e.key === '2') {
+          rateFlashcard('hard');
+        } else if (e.key === '3' || e.key.toLowerCase() === 'k') {
+          rateFlashcard('good');
+        }
+      } else if (state.activeTab === 'quiz' && state.quiz.mode === 'mc') {
+        if (!state.quiz.answered) {
+          const map = { '1': 0, '2': 1, '3': 2, '4': 3, a: 0, b: 1, c: 2, d: 3 };
+          const idx = map[e.key.toLowerCase()];
+          if (idx !== undefined) {
+            const btns = document.querySelectorAll('#quizOptions .quiz-opt-btn');
+            if (btns[idx]) btns[idx].click();
+          }
+        } else if (e.key === 'Enter') {
+          nextQuizQuestion();
+        }
+      }
+    });
+  }
+
+  function updateContextTabVisibility() {
+    const show = hasExamPack();
+    const examBtn = document.getElementById('tabBtnExam');
+    const gramBtn = document.getElementById('tabBtnGrammar');
+    if (examBtn) examBtn.classList.toggle('hidden', !show);
+    if (gramBtn) gramBtn.classList.toggle('hidden', !show);
+    if (!show && (state.activeTab === 'exam' || state.activeTab === 'grammar')) {
+      switchTab('table');
+    }
   }
 
   function switchTab(tabName) {
     state.activeTab = tabName;
-
-    // Buton aktifliği
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.classList.toggle('active', btn.getAttribute('data-tab') === tabName);
     });
-
-    // İçerik aktifliği
-    document.querySelectorAll('.tab-content').forEach(content => {
-      content.classList.toggle('active', content.id === `tab-${tabName}`);
+    document.querySelectorAll('.tab-content').forEach(c => {
+      c.classList.toggle('active', c.id === `tab-${tabName}`);
     });
-
-    // Sekmeye özel başlatmalar
-    if (tabName === 'table') {
-      renderTable();
-    } else if (tabName === 'flashcard') {
-      initFlashcards();
-    } else if (tabName === 'quiz') {
-      startQuiz(10);
-    } else if (tabName === 'stats') {
-      renderStatsTab();
-    }
+    refreshActiveTab();
     updateGlobalStats();
   }
 
+  function refreshActiveTab() {
+    if (state.activeTab === 'table') renderTable();
+    else if (state.activeTab === 'flashcard') initFlashcards(state.flashcard.filter);
+    else if (state.activeTab === 'quiz') startQuizFromControls();
+    else if (state.activeTab === 'exam') initExamTab();
+    else if (state.activeTab === 'grammar') renderGrammarTab();
+    else if (state.activeTab === 'stats') renderStatsTab();
+  }
+
   // ==========================================================================
-  // SEKME 1: AKILLI TABLO
+  // THEME, I18N & SELECTORS
   // ==========================================================================
-  function setupTableListeners() {
-    // Arama
-    const searchInput = document.getElementById('searchInput');
-    if (searchInput) {
-      searchInput.addEventListener('input', () => {
-        renderTable(searchInput.value);
+  function applyTheme() {
+    document.documentElement.setAttribute('data-theme', state.theme);
+    const btn = document.getElementById('btnTheme');
+    if (btn) btn.textContent = state.theme === 'dark' ? '☀️' : '🌙';
+  }
+
+  async function toggleTheme() {
+    state.theme = state.theme === 'dark' ? 'light' : 'dark';
+    applyTheme();
+    await window.DilciDB.setMeta('theme', state.theme);
+  }
+
+  async function toggleUiLang() {
+    state.uiLang = state.uiLang === 'tr' ? 'en' : 'tr';
+    window.I18N.setLang(state.uiLang);
+    window.I18N.apply();
+    await window.DilciDB.setMeta('uiLang', state.uiLang);
+    populateLanguageSelects();
+    renderSelectors();
+    updateDirectionUI();
+    updateColumnToggleButtons();
+    refreshActiveTab();
+    updateGlobalStats();
+  }
+
+  function renderSelectors() {
+    const deckSel = document.getElementById('deckSelect');
+    const decks = getAllDecks();
+    deckSel.innerHTML = decks.map(d => {
+      const name = d.id === 'auzef-yd1'
+        ? window.I18N.t('deckAuzef')
+        : (d.id === 'core-100' ? window.I18N.t('deckCore') : d.name);
+      const count = getWordsForDeckId(d.id).length;
+      return `<option value="${escapeHtml(d.id)}">${escapeHtml(name)} (${count})</option>`;
+    }).join('') + `<option value="all">${escapeHtml(window.I18N.t('deckAll'))} (${getWordsForDeckId('all').length})</option>`;
+    deckSel.value = state.activeDeckId;
+
+    // Active language chip
+    const { target, native } = getActiveLangMeta();
+    const chip = document.getElementById('activeLangChip');
+    if (chip) {
+      chip.textContent = state.activeDeckId === 'all'
+        ? '🌐 Multi'
+        : `${target.flag} ${target.short} → ${native.short}`;
+    }
+
+    // Scope selector
+    const scopeSel = document.getElementById('scopeSelect');
+    const wrap = document.getElementById('scopeSelectWrap');
+    const deckWords = getWordsForDeckId(state.activeDeckId);
+    const hasUnits = deckWords.some(w => w.unit >= 1 && w.unit <= 14);
+    const cats = Array.from(new Set(deckWords.map(w => w.category).filter(Boolean)));
+
+    if (hasUnits) {
+      wrap.classList.remove('hidden');
+      const uPrefix = window.I18N.t('scopeUnitPrefix');
+      let html = `<option value="all">${escapeHtml(window.I18N.t('scopeAll'))} (1–14)</option>`;
+      html += `<option value="vize">${escapeHtml(window.I18N.t('scopeVize'))}</option>`;
+      html += `<option value="final">${escapeHtml(window.I18N.t('scopeFinal'))}</option>`;
+      (window.AUZEF_UNITS || []).forEach(u => {
+        html += `<option value="unit:${u.unit}">${uPrefix} ${u.unit}: ${escapeHtml(u.title)}</option>`;
       });
+      scopeSel.innerHTML = html;
+      scopeSel.value = scopeSel.querySelector(`option[value="${state.scope}"]`) ? state.scope : 'all';
+      state.scope = scopeSel.value;
+    } else if (cats.length > 1) {
+      wrap.classList.remove('hidden');
+      let html = `<option value="all">${escapeHtml(window.I18N.t('scopeAll'))}</option>`;
+      cats.forEach(c => {
+        html += `<option value="cat:${escapeHtml(c)}">${escapeHtml(c)}</option>`;
+      });
+      scopeSel.innerHTML = html;
+      scopeSel.value = scopeSel.querySelector(`option[value="${state.scope}"]`) ? state.scope : 'all';
+      state.scope = scopeSel.value;
+    } else {
+      wrap.classList.add('hidden');
+      state.scope = 'all';
+    }
+
+    populateCategoryFilter();
+  }
+
+  function populateCategoryFilter() {
+    const sel = document.getElementById('categoryFilterSelect');
+    if (!sel) return;
+    const words = getScopedWords();
+    const cats = Array.from(new Set(words.map(w => w.category).filter(Boolean)));
+    sel.innerHTML = `<option value="all">${escapeHtml(window.I18N.t('categoryAll'))}</option>` +
+      cats.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+    sel.value = cats.includes(state.categoryFilter) ? state.categoryFilter : 'all';
+    state.categoryFilter = sel.value;
+  }
+
+  function populateLanguageSelects() {
+    const langOpts = (window.LANGUAGES || []).map(l => {
+      const label = state.uiLang === 'en' ? l.labelEn : l.labelTr;
+      return `<option value="${l.code}">${l.flag} ${escapeHtml(label)} (${l.code})</option>`;
+    }).join('');
+    const tSel = document.getElementById('newDeckTargetLang');
+    const nSel = document.getElementById('newDeckNativeLang');
+    if (tSel) {
+      const prev = tSel.value || 'de-DE';
+      tSel.innerHTML = langOpts;
+      tSel.value = prev;
+    }
+    if (nSel) {
+      const prev = nSel.value || 'tr-TR';
+      nSel.innerHTML = langOpts;
+      nSel.value = prev;
     }
   }
 
-  function renderTable(filterQuery = '') {
+  function populateVoiceSelect() {
+    const sel = document.getElementById('voiceSelect');
+    if (!sel) return;
+    const { target } = getActiveLangMeta();
+    const voices = window.TTS.getVoicesForLang(target.code);
+    const saved = window.TTS.getSettings().voicesByLang[target.code] || '';
+    sel.innerHTML = `<option value="">${escapeHtml(window.I18N.t('audioVoiceAuto'))}</option>` +
+      voices.map(v => `<option value="${escapeHtml(v.name)}">${escapeHtml(v.name)} (${escapeHtml(v.lang)})${v.localService ? ' •' : ''}</option>`).join('');
+    sel.value = saved;
+  }
+
+  async function refreshAudioCacheCount() {
+    const el = document.getElementById('audioCacheCount');
+    if (!el) return;
+    const count = await window.DilciDB.countAudioCache();
+    el.textContent = String(count);
+  }
+
+  function toggleAudioPopover(e) {
+    if (e) e.stopPropagation();
+    const pop = document.getElementById('audioPopover');
+    if (pop) {
+      pop.classList.toggle('open');
+      if (pop.classList.contains('open')) {
+        populateVoiceSelect();
+        refreshAudioCacheCount();
+      }
+    }
+  }
+
+  async function clearAudioCache() {
+    await window.DilciDB.clearAudioCache();
+    refreshAudioCacheCount();
+    showToast(window.I18N.t('toastSaved'));
+  }
+
+  function testAudio() {
+    const { target } = getActiveLangMeta();
+    const sample = {
+      en: 'Hello, welcome to Dilci!',
+      de: 'Hallo, willkommen bei Dilci!',
+      fr: 'Bonjour, bienvenue!',
+      es: '¡Hola, bienvenido!',
+      it: 'Ciao, benvenuto!',
+      ru: 'Привет, добро пожаловать!',
+      ja: 'こんにちは',
+      ko: '안녕하세요',
+      zh: '你好',
+      ar: 'مرحبا'
+    }[target.code.split('-')[0]] || 'Hello';
+    speakText(sample, target.code);
+  }
+
+  async function speakText(text, langCode) {
+    const { target } = getActiveLangMeta();
+    await window.TTS.speak(text, langCode || target.code, {
+      onUnsupported: () => showToast(window.I18N.t('toastNoSpeech'))
+    });
+    refreshAudioCacheCount();
+  }
+
+  function toggleDirection() {
+    state.direction = state.direction === 't2n' ? 'n2t' : 't2n';
+    updateDirectionUI();
+    refreshActiveTab();
+  }
+
+  function updateDirectionUI() {
+    const label = state.direction === 't2n'
+      ? window.I18N.t('dirTargetToNative')
+      : window.I18N.t('dirNativeToTarget');
+    ['txtDirection', 'fcDirLabel', 'quizDirLabel'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = label;
+    });
+    const thPrompt = document.getElementById('thPrompt');
+    const thAnswer = document.getElementById('thAnswer');
+    if (thPrompt && thAnswer) {
+      thPrompt.textContent = state.direction === 't2n'
+        ? window.I18N.t('thPromptTarget')
+        : window.I18N.t('thPromptNative');
+      thAnswer.textContent = state.direction === 't2n'
+        ? window.I18N.t('thAnswerNative')
+        : window.I18N.t('thAnswerTarget');
+    }
+  }
+
+  // ==========================================================================
+  // SEKME 1: AKILLI TABLO (Blur-mask fix for column shift!)
+  // ==========================================================================
+  function onTableFilterChange() {
+    state.statusFilter = document.getElementById('statusFilterSelect').value;
+    state.categoryFilter = document.getElementById('categoryFilterSelect').value;
+    renderTable();
+  }
+
+  function getFilteredTableWords() {
+    const q = (state.searchQuery || '').toLowerCase().trim();
+    return getScopedWords().filter(item => {
+      const prog = getProgress(item.id);
+      if (state.statusFilter === 'due' && !window.SRS.isDue(prog)) return false;
+      if (state.statusFilter !== 'all' && state.statusFilter !== 'due' && prog.status !== state.statusFilter) return false;
+      if (state.categoryFilter !== 'all' && (item.category || '') !== state.categoryFilter) return false;
+      if (q) {
+        const hay = `${item.word} ${item.meaning} ${item.example || ''} ${item.category || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderTable() {
     const tbody = document.getElementById('vocabTableBody');
     if (!tbody) return;
+    const rows = getFilteredTableWords();
+    const { target, native } = getActiveLangMeta();
+    const isT2N = state.direction === 't2n';
 
-    const query = (filterQuery || '').toLowerCase().trim();
-    const meaningHiddenClass = state.isMeaningsVisible ? '' : 'hidden';
-    const exampleHiddenClass = state.isExamplesVisible ? '' : 'hidden';
+    if (rows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:32px;color:var(--text-muted);">${escapeHtml(window.I18N.t('emptyTable'))}</td></tr>`;
+      return;
+    }
 
-    let rowsHtml = '';
-    let matchCount = 0;
+    const html = rows.map((item, idx) => {
+      const prog = getProgress(item.id);
+      const ansKey = `${item.id}:${state.direction}`;
+      const ans = state.answersMap[ansKey] || '';
+      const revealed = state.revealedRows.has(item.id);
+      const answerMaskCls = (!state.isMeaningsVisible && !revealed) ? 'cell-masked' : 'cell-revealed';
+      const exampleMaskCls = (!state.isExamplesVisible && !revealed) ? 'cell-masked' : 'cell-revealed';
 
-    state.words.forEach(item => {
-      const wordMatch = item.word && item.word.toLowerCase().includes(query);
-      const meaningMatch = item.meaning && item.meaning.toLowerCase().includes(query);
-      const ans = state.answers[item.no] || '';
-      const ansMatch = ans && ans.toLowerCase().includes(query);
+      const promptText = isT2N ? item.word : item.meaning;
+      const answerText = isT2N ? item.meaning : item.word;
+      const promptDir = isT2N ? target.dir : native.dir;
+      const answerDir = isT2N ? native.dir : target.dir;
+      const placeholder = isT2N ? window.I18N.t('inputPlaceholderTr') : window.I18N.t('inputPlaceholderTarget');
 
-      if (query && !wordMatch && !meaningMatch && !ansMatch) {
-        return;
-      }
-      matchCount++;
-
-      // Öğrenme durumu noktası
-      const itemStat = state.stats[item.no] || { status: 'new' };
-      const dotClass = `dot-${itemStat.status}`;
-
-      // Anlamsal benzerlik değerlendirmesi
       let simClass = '';
       let scoreBadge = '';
-      if (ans.trim().length > 0 && typeof window.SemanticSimilarity !== 'undefined') {
-        const sim = window.SemanticSimilarity.evaluate(ans, item.meaning);
+      if (ans.trim().length > 0) {
+        const sim = evaluateAnswer(ans, item, state.direction);
         if (sim.level !== 'none') {
           simClass = sim.colorClass;
           scoreBadge = `<span class="sim-score-badge ${sim.colorClass} show">%${sim.score}</span>`;
         }
       }
 
-      rowsHtml += `
-        <tr data-no="${item.no}">
-          <td class="col-no">${item.no}</td>
+      const unitBadge = item.unit
+        ? `<span class="unit-tag">${window.I18N.t('scopeUnitPrefix').charAt(0)}${item.unit}</span>`
+        : `<span class="unit-tag">—</span>`;
+      const catText = item.category ? `<span class="cat-sub">${escapeHtml(item.category)}</span>` : '';
+      const safeId = escapeAttr(item.id);
+
+      return `
+        <tr data-id="${safeId}">
+          <td class="col-no">${idx + 1}</td>
           <td class="col-status-dot">
-            <span class="status-dot ${dotClass}" title="Durum: ${getStatusLabel(itemStat.status)}"></span>
+            <span class="status-dot dot-${prog.status}" title="${escapeAttr(getStatusLabel(prog.status))}"></span>
           </td>
-          <td class="col-word">
+          <td class="col-unit">${unitBadge}${catText}</td>
+          <td class="col-word" dir="${promptDir}">
             <div class="word-cell">
-              <strong>${escapeHtml(item.word)}</strong>
-              <button type="button" class="btn-audio" title="Dinle" onclick="window.app.speakWord('${escapeJsString(item.word)}')">🔊</button>
+              <span>${escapeHtml(promptText)}</span>
+              ${isT2N ? `<button type="button" class="btn-audio" title="Listen" onclick="window.app.speakWordById('${safeId}')">🔊</button>` : ''}
             </div>
           </td>
           <td class="col-input">
             <div class="input-wrapper">
-              <input 
-                type="text" 
-                class="student-input ${simClass}" 
-                data-no="${item.no}" 
-                value="${escapeHtml(ans)}"
-                placeholder="Türkçe anlamını yazın..." 
-                oninput="window.app.onTableInput(this, ${item.no})"
-                onkeydown="window.app.onInputKeydown(event, ${item.no})"
-              >
+              <input type="text" class="student-input ${simClass}" data-id="${safeId}" dir="${answerDir}"
+                value="${escapeAttr(ans)}" placeholder="${escapeAttr(placeholder)}"
+                oninput="window.app.onTableInput(this, '${safeId}')"
+                onkeydown="window.app.onInputKeydown(event)">
               ${scoreBadge}
             </div>
           </td>
-          <td class="col-meaning ${meaningHiddenClass}" data-cell="meaning">
-            ${escapeHtml(item.meaning)}
+          <td class="col-meaning ${answerMaskCls}" data-cell="meaning" dir="${answerDir}" onclick="window.app.toggleRowPeek('${safeId}')">
+            ${escapeHtml(answerText)}
           </td>
-          <td class="col-example ${exampleHiddenClass}" data-cell="example">
-            ${escapeHtml(item.example)}
+          <td class="col-example ${exampleMaskCls}" data-cell="example" onclick="window.app.toggleRowPeek('${safeId}')">
+            ${escapeHtml(item.example || '')}
           </td>
           <td class="col-actions">
-            <button type="button" class="btn btn-icon" title="Sadece bu kelimenin anlamını göster/gizle" onclick="window.app.toggleRowPeek(${item.no})">
-              👁️
-            </button>
+            <button type="button" class="btn btn-icon btn-xs" title="Peek" onclick="window.app.toggleRowPeek('${safeId}')">👁️</button>
+            <button type="button" class="btn btn-icon btn-xs" title="Mark Review" onclick="window.app.markWordReview('${safeId}')">🔁</button>
           </td>
         </tr>
       `;
-    });
+    }).join('');
 
-    if (matchCount === 0) {
-      rowsHtml = `<tr><td colspan="7" style="text-align: center; padding: 32px; color: #94a3b8;">Aradığınız kriterlere uygun kelime bulunamadı.</td></tr>`;
-    }
-
-    tbody.innerHTML = rowsHtml;
+    tbody.innerHTML = html;
   }
 
-  // Tablo Input girişi yapıldığında
-  function onTableInput(inputElem, no) {
-    const val = inputElem.value;
-    state.answers[no] = val;
-    localStorage.setItem(STORAGE_KEYS.ANSWERS, JSON.stringify(state.answers));
+  function findWordById(id) {
+    return getWordsForDeckId('all').find(w => w.id === id) || null;
+  }
 
-    const item = state.words.find(w => w.no === no);
+  function evaluateAnswer(val, item, direction) {
+    const { target } = getActiveLangMeta();
+    const deck = item.deckId ? getDeckById(item.deckId) : null;
+    const tLang = (deck && deck.targetLang) || target.code || 'en-US';
+    if (direction === 't2n') {
+      return window.SemanticSimilarity.evaluate(val, item.meaning);
+    }
+    return window.SemanticSimilarity.evaluateTarget(val, item.word, tLang);
+  }
+
+  async function onTableInput(inputElem, wordId) {
+    const val = inputElem.value;
+    const ansKey = `${wordId}:${state.direction}`;
+    state.answersMap[ansKey] = val;
+    window.DilciDB.put('answers', { key: ansKey, value: val });
+
+    const item = findWordById(wordId);
     if (!item) return;
 
-    // Wrapper ve badge referansı
     const wrapper = inputElem.parentElement;
     let badge = wrapper.querySelector('.sim-score-badge');
 
-    // Benzerlik motoru ile kontrol
-    if (val.trim().length > 0 && typeof window.SemanticSimilarity !== 'undefined') {
-      const sim = window.SemanticSimilarity.evaluate(val, item.meaning);
-      
-      // Önceki sınıfları temizle
+    if (val.trim().length > 0) {
+      const sim = evaluateAnswer(val, item, state.direction);
       inputElem.classList.remove('sim-perfect', 'sim-good', 'sim-partial', 'sim-low');
-      if (sim.colorClass) {
-        inputElem.classList.add(sim.colorClass);
-      }
-
+      if (sim.colorClass) inputElem.classList.add(sim.colorClass);
       if (!badge) {
         badge = document.createElement('span');
-        badge.className = 'sim-score-badge';
         wrapper.appendChild(badge);
       }
       badge.className = `sim-score-badge ${sim.colorClass} show`;
       badge.textContent = `%${sim.score}`;
 
-      // Eğer %80 ve üzeriyse kelimeyi 'mastered' (ezberlendi) yap
-      if (sim.score >= 80) {
-        updateWordStatus(no, 'mastered');
-      } else if (sim.score >= 40) {
-        updateWordStatus(no, 'learning');
+      if (sim.score >= 85) {
+        const rec = await saveReview(wordId, 'easy');
+        updateRowDot(wordId, rec.status);
+      } else if (sim.score >= 45) {
+        const rec = getProgress(wordId);
+        if (rec.status === 'new') {
+          const updated = await saveReview(wordId, 'hard');
+          updateRowDot(wordId, updated.status);
+        }
       }
     } else {
       inputElem.classList.remove('sim-perfect', 'sim-good', 'sim-partial', 'sim-low');
       if (badge) badge.classList.remove('show');
     }
-
-    updateGlobalStats();
   }
 
-  // Enter tuşuna basıldığında bir sonraki satıra geçiş
-  function onInputKeydown(event, currentNo) {
+  function updateRowDot(wordId, status) {
+    const tr = document.querySelector(`#vocabTableBody tr[data-id="${cssEscape(wordId)}"]`);
+    if (!tr) return;
+    const dot = tr.querySelector('.status-dot');
+    if (dot) dot.className = `status-dot dot-${status}`;
+  }
+
+  function onInputKeydown(event) {
     if (event.key === 'Enter') {
       event.preventDefault();
-      const allInputs = Array.from(document.querySelectorAll('.student-input'));
-      const currentIndex = allInputs.indexOf(event.target);
-      if (currentIndex !== -1 && currentIndex + 1 < allInputs.length) {
-        allInputs[currentIndex + 1].focus();
-      }
+      const inputs = Array.from(document.querySelectorAll('#vocabTableBody .student-input'));
+      const i = inputs.indexOf(event.target);
+      if (i !== -1 && i + 1 < inputs.length) inputs[i + 1].focus();
     }
   }
 
-  // Satır bazlı ipucu aç/kapa
-  function toggleRowPeek(no) {
-    const tr = document.querySelector(`tr[data-no="${no}"]`);
+  function toggleRowPeek(wordId) {
+    if (state.revealedRows.has(wordId)) state.revealedRows.delete(wordId);
+    else state.revealedRows.add(wordId);
+    const tr = document.querySelector(`#vocabTableBody tr[data-id="${cssEscape(wordId)}"]`);
     if (!tr) return;
-    const meaningTd = tr.querySelector('td[data-cell="meaning"]');
-    const exampleTd = tr.querySelector('td[data-cell="example"]');
-    if (meaningTd) meaningTd.classList.toggle('hidden');
-    if (exampleTd) exampleTd.classList.toggle('hidden');
+    const revealed = state.revealedRows.has(wordId);
+    const mTd = tr.querySelector('td[data-cell="meaning"]');
+    const eTd = tr.querySelector('td[data-cell="example"]');
+    if (mTd) {
+      mTd.classList.toggle('cell-revealed', state.isMeaningsVisible || revealed);
+      mTd.classList.toggle('cell-masked', !state.isMeaningsVisible && !revealed);
+    }
+    if (eTd) {
+      eTd.classList.toggle('cell-revealed', state.isExamplesVisible || revealed);
+      eTd.classList.toggle('cell-masked', !state.isExamplesVisible && !revealed);
+    }
   }
 
-  // Kolon gizlilik butonları
   function toggleAllMeanings() {
     state.isMeaningsVisible = !state.isMeaningsVisible;
-    const thMeaning = document.getElementById('thMeaning');
-    if (thMeaning) thMeaning.classList.toggle('hidden', !state.isMeaningsVisible);
-    document.querySelectorAll('#vocabTableBody td[data-cell="meaning"]').forEach(td => {
-      td.classList.toggle('hidden', !state.isMeaningsVisible);
-    });
     updateColumnToggleButtons();
+    renderTable();
   }
 
   function toggleAllExamples() {
     state.isExamplesVisible = !state.isExamplesVisible;
-    const thExample = document.getElementById('thExample');
-    if (thExample) thExample.classList.toggle('hidden', !state.isExamplesVisible);
-    document.querySelectorAll('#vocabTableBody td[data-cell="example"]').forEach(td => {
-      td.classList.toggle('hidden', !state.isExamplesVisible);
-    });
     updateColumnToggleButtons();
+    renderTable();
   }
 
   function updateColumnToggleButtons() {
-    const txtMeaning = document.getElementById('txtMeaningToggle');
-    const txtExample = document.getElementById('txtExampleToggle');
-    if (txtMeaning) txtMeaning.textContent = state.isMeaningsVisible ? 'Anlamları Gizle' : 'Anlamları Göster';
-    if (txtExample) txtExample.textContent = state.isExamplesVisible ? 'Örnekleri Gizle' : 'Örnekleri Göster';
+    const m = document.getElementById('txtMeaningToggle');
+    const e = document.getElementById('txtExampleToggle');
+    if (m) m.textContent = state.isMeaningsVisible ? window.I18N.t('hideMeanings') : window.I18N.t('showMeanings');
+    if (e) e.textContent = state.isExamplesVisible ? window.I18N.t('hideExamples') : window.I18N.t('showExamples');
+  }
+
+  async function markWordReview(wordId) {
+    const rec = await saveReview(wordId, 'again');
+    updateRowDot(wordId, rec.status);
+    showToast(window.I18N.t('statusLearning'));
+  }
+
+  function speakWordById(wordId) {
+    const item = findWordById(wordId);
+    if (!item) return;
+    const deck = item.deckId ? getDeckById(item.deckId) : null;
+    speakText(item.word, (deck && deck.targetLang) || getActiveLangMeta().target.code);
+  }
+
+  async function clearAllAnswers() {
+    const msg = state.uiLang === 'en' ? 'Clear all typed table answers?' : 'Tablodaki tüm yazılı cevapları temizlemek istiyor musunuz?';
+    if (!confirm(msg)) return;
+    state.answersMap = {};
+    await window.DilciDB.clearStore('answers');
+    renderTable();
+    showToast(window.I18N.t('toastClearedAnswers'));
   }
 
   // ==========================================================================
-  // SEKME 2: 3D FLASHCARD MODU
+  // SEKME 2: 3D FLASHCARD (Fixed deck removal/requeue & badge alignment)
   // ==========================================================================
-  function initFlashcards(filter = 'all') {
+  function initFlashcards(filter = 'all', customDeckWords = null) {
     state.flashcard.filter = filter;
-    
-    // Desteyi filtreye göre oluştur
-    if (filter === 'all') {
-      state.flashcard.activeDeck = [...state.words];
-    } else {
-      state.flashcard.activeDeck = state.words.filter(w => {
-        const st = state.stats[w.no] || { status: 'new' };
-        return st.status === filter;
-      });
-    }
+    document.querySelectorAll('#fcFilterGroup [data-fc-filter]').forEach(btn => {
+      btn.classList.toggle('active-pill', btn.getAttribute('data-fc-filter') === filter);
+    });
 
-    state.flashcard.currentIndex = 0;
+    const base = customDeckWords || getScopedWords();
+    if (filter === 'all') {
+      state.flashcard.deck = base.slice();
+    } else if (filter === 'due') {
+      state.flashcard.deck = base.filter(w => window.SRS.isDue(getProgress(w.id)));
+    } else {
+      state.flashcard.deck = base.filter(w => getProgress(w.id).status === filter);
+    }
+    state.flashcard.index = 0;
     state.flashcard.isFlipped = false;
     renderCurrentFlashcard();
   }
 
+  function shuffleFlashcards() {
+    state.flashcard.deck = fisherYates(state.flashcard.deck);
+    state.flashcard.index = 0;
+    renderCurrentFlashcard();
+  }
+
   function renderCurrentFlashcard() {
-    const deck = state.flashcard.activeDeck;
+    const deck = state.flashcard.deck;
     const scene = document.getElementById('fcScene');
-    const emptyMsg = document.getElementById('fcEmptyMsg');
-    const counterElem = document.getElementById('fcCounter');
+    const empty = document.getElementById('fcEmptyMsg');
+    const ctrls = document.getElementById('fcControls');
+    const counter = document.getElementById('fcCounter');
 
     if (!deck || deck.length === 0) {
-      if (scene) scene.style.display = 'none';
-      if (emptyMsg) emptyMsg.style.display = 'block';
-      if (counterElem) counterElem.textContent = '0 / 0';
+      scene.classList.add('hidden');
+      ctrls.classList.add('hidden');
+      empty.classList.remove('hidden');
+      counter.textContent = '0 / 0';
       return;
     }
 
-    if (scene) scene.style.display = 'block';
-    if (emptyMsg) emptyMsg.style.display = 'none';
+    scene.classList.remove('hidden');
+    ctrls.classList.remove('hidden');
+    empty.classList.add('hidden');
 
-    const idx = state.flashcard.currentIndex;
-    const item = deck[idx];
-    if (counterElem) counterElem.textContent = `${idx + 1} / ${deck.length}`;
+    if (state.flashcard.index >= deck.length) state.flashcard.index = 0;
+    const item = deck[state.flashcard.index];
+    counter.textContent = `${state.flashcard.index + 1} / ${deck.length}`;
 
-    // Kart elemanları
-    document.getElementById('fcCard').classList.remove('is-flipped');
+    const card = document.getElementById('fcCard');
+    card.classList.remove('is-flipped');
     state.flashcard.isFlipped = false;
 
-    document.getElementById('fcWord').textContent = item.word;
-    document.getElementById('fcMeaning').textContent = item.meaning;
-    document.getElementById('fcExample').textContent = item.example ? `"${item.example}"` : '';
+    const isT2N = state.direction === 't2n';
+    const { target, native } = getActiveLangMeta();
+    const frontEl = document.getElementById('fcFrontText');
+    const backEl = document.getElementById('fcBackText');
+    frontEl.textContent = isT2N ? item.word : item.meaning;
+    frontEl.dir = isT2N ? target.dir : native.dir;
+    backEl.textContent = isT2N ? item.meaning : item.word;
+    backEl.dir = isT2N ? native.dir : target.dir;
 
-    const itemStat = state.stats[item.no] || { status: 'new' };
-    const badgeElem = document.getElementById('fcStatusBadge');
-    if (badgeElem) {
-      badgeElem.className = `badge-pill badge-${itemStat.status}`;
-      badgeElem.textContent = getStatusLabel(itemStat.status);
+    const listenFront = document.getElementById('fcListenFrontBtn');
+    if (listenFront) listenFront.classList.toggle('hidden', !isT2N);
+
+    const exEl = document.getElementById('fcExample');
+    exEl.textContent = item.example || '';
+    exEl.classList.toggle('hidden', !item.example);
+
+    const prog = getProgress(item.id);
+    const badge = document.getElementById('fcStatusBadge');
+    badge.className = `badge-pill fc-badge badge-${prog.status}`;
+    badge.textContent = getStatusLabel(prog.status);
+
+    const unitText = item.unit ? `${window.I18N.t('scopeUnitPrefix')} ${item.unit}` : (item.category || '');
+    document.getElementById('fcUnitBadge').textContent = unitText;
+    document.getElementById('fcBackUnitBadge').textContent = unitText;
+
+    const autoSpeak = document.getElementById('fcAutoSpeak');
+    if (autoSpeak && autoSpeak.checked && isT2N && state.activeTab === 'flashcard') {
+      speakWordById(item.id);
     }
   }
 
   function flipFlashcard() {
     const card = document.getElementById('fcCard');
-    if (!card) return;
     state.flashcard.isFlipped = !state.flashcard.isFlipped;
     card.classList.toggle('is-flipped', state.flashcard.isFlipped);
   }
 
   function nextFlashcard() {
-    if (state.flashcard.activeDeck.length === 0) return;
-    state.flashcard.currentIndex = (state.flashcard.currentIndex + 1) % state.flashcard.activeDeck.length;
+    const len = state.flashcard.deck.length;
+    if (len === 0) return;
+    state.flashcard.index = (state.flashcard.index + 1) % len;
     renderCurrentFlashcard();
   }
 
   function prevFlashcard() {
-    if (state.flashcard.activeDeck.length === 0) return;
-    const len = state.flashcard.activeDeck.length;
-    state.flashcard.currentIndex = (state.flashcard.currentIndex - 1 + len) % len;
+    const len = state.flashcard.deck.length;
+    if (len === 0) return;
+    state.flashcard.index = (state.flashcard.index - 1 + len) % len;
     renderCurrentFlashcard();
   }
 
-  function answerFlashcard(isCorrect) {
-    const item = state.flashcard.activeDeck[state.flashcard.currentIndex];
+  function speakCurrentFlashcard(side) {
+    const item = state.flashcard.deck[state.flashcard.index];
     if (!item) return;
+    if (side === 'target' || state.direction === 't2n') {
+      speakWordById(item.id);
+    }
+  }
 
-    if (isCorrect) {
-      updateWordStatus(item.no, 'mastered');
-      showToast(`'${item.word}' ezberlenenlere eklendi! ✨`);
+  async function rateFlashcard(quality) {
+    const deck = state.flashcard.deck;
+    if (!deck.length) return;
+    const idx = state.flashcard.index;
+    const item = deck[idx];
+    const updated = await saveReview(item.id, quality);
+
+    if (quality === 'again') {
+      // Re-queue current card near the end for reinforcement in the same session
+      deck.splice(idx, 1);
+      deck.push(item);
+      if (state.flashcard.index >= deck.length) state.flashcard.index = 0;
+    } else if (state.flashcard.filter !== 'all') {
+      // Remove card if it no longer matches the active filter (bug fix!)
+      const matches = (state.flashcard.filter === 'due' && window.SRS.isDue(updated)) ||
+        (state.flashcard.filter === updated.status);
+      if (!matches) {
+        deck.splice(idx, 1);
+        if (state.flashcard.index >= deck.length) state.flashcard.index = 0;
+      } else {
+        state.flashcard.index = (idx + 1) % deck.length;
+      }
     } else {
-      updateWordStatus(item.no, 'learning');
-      showToast(`'${item.word}' tekrar listesine alındı.`);
+      state.flashcard.index = (idx + 1) % deck.length;
     }
 
-    nextFlashcard();
-    updateGlobalStats();
+    renderCurrentFlashcard();
   }
 
   // ==========================================================================
-  // SEKME 3: QUIZ / TEST MODU
+  // SEKME 3: KELİME QUİZİ (MC with data-correct fix + Typing mode)
   // ==========================================================================
-  function startQuiz(count = 10) {
-    if (state.words.length === 0) return;
+  function startQuizFromControls(overrideItems = null) {
+    const mode = document.getElementById('quizModeSelect').value;
+    const focus = document.getElementById('quizFocusSelect').value;
+    const count = Number(document.getElementById('quizCountSelect').value) || 10;
 
-    // Rastgele kelimeler seç
-    const shuffled = [...state.words].sort(() => 0.5 - Math.random());
-    const selected = shuffled.slice(0, Math.min(count, shuffled.length));
+    let pool = overrideItems ? overrideItems.slice() : getScopedWords();
+    if (!overrideItems) {
+      if (focus === 'weak') {
+        pool = pool.filter(w => {
+          const p = getProgress(w.id);
+          return p.status === 'learning' || (p.wrongCount || 0) > 0;
+        });
+      } else if (focus === 'due') {
+        pool = pool.filter(w => window.SRS.isDue(getProgress(w.id)));
+      } else if (focus === 'new') {
+        pool = pool.filter(w => getProgress(w.id).status === 'new');
+      }
+    }
+
+    const playView = document.getElementById('quizPlayingView');
+    const resView = document.getElementById('quizResultView');
+    resView.classList.add('hidden');
+    playView.classList.remove('hidden');
+
+    if (pool.length === 0 || (mode === 'mc' && getWordsForDeckId(state.activeDeckId).length < 4)) {
+      document.getElementById('quizTargetWord').textContent = '—';
+      document.getElementById('quizOptions').innerHTML = '';
+      document.getElementById('quizTypingWrap').classList.add('hidden');
+      document.getElementById('quizFeedback').textContent = window.I18N.t('quizNoWords');
+      document.getElementById('quizCounter').textContent = '0 / 0';
+      return;
+    }
+
+    const selected = fisherYates(pool).slice(0, Math.min(count, pool.length));
+    const distractorSource = getWordsForDeckId(state.activeDeckId).length >= 4
+      ? getWordsForDeckId(state.activeDeckId)
+      : pool;
+
+    const cleanOpt = (s) => String(s || '').replace(/\(.*?\)/g, '').split(/[,;]/)[0].trim();
 
     state.quiz = {
-      questions: selected.map(item => generateQuizQuestion(item)),
-      currentIndex: 0,
+      mode,
+      index: 0,
       score: 0,
-      total: selected.length,
-      answered: false
+      answered: false,
+      missedItems: [],
+      questions: selected.map(item => {
+        const isT2N = state.direction === 't2n';
+        const correctText = cleanOpt(isT2N ? item.meaning : item.word);
+        const others = fisherYates(distractorSource.filter(w => w.id !== item.id))
+          .map(o => cleanOpt(isT2N ? o.meaning : o.word))
+          .filter(t => t && t.toLowerCase() !== correctText.toLowerCase());
+        const uniqueOthers = Array.from(new Set(others)).slice(0, 3);
+        const options = fisherYates([
+          { text: correctText, isCorrect: true },
+          ...uniqueOthers.map(t => ({ text: t, isCorrect: false }))
+        ]);
+        return { item, options, isT2N };
+      })
     };
 
-    document.getElementById('quizPlayingView').style.display = 'block';
-    document.getElementById('quizResultView').style.display = 'none';
     renderQuizQuestion();
   }
 
-  function generateQuizQuestion(targetItem) {
-    // 3 adet yanlış seçenek seç
-    const otherWords = state.words.filter(w => w.no !== targetItem.no);
-    const shuffledOthers = otherWords.sort(() => 0.5 - Math.random()).slice(0, 3);
-    
-    // Doğru cevabı temizle (parantezleri kaldırıp sadece ana kısmı al)
-    const cleanMeaning = (m) => m.replace(/\(.*?\)/g, '').split(',')[0].trim();
-
-    const options = [
-      { text: cleanMeaning(targetItem.meaning), isCorrect: true },
-      ...shuffledOthers.map(o => ({ text: cleanMeaning(o.meaning), isCorrect: false }))
-    ].sort(() => 0.5 - Math.random());
-
-    return {
-      item: targetItem,
-      options: options
-    };
-  }
-
   function renderQuizQuestion() {
-    const q = state.quiz.questions[state.quiz.currentIndex];
+    const q = state.quiz.questions[state.quiz.index];
     state.quiz.answered = false;
 
-    document.getElementById('quizCounter').textContent = `Soru ${state.quiz.currentIndex + 1} / ${state.quiz.total}`;
+    document.getElementById('quizCounter').textContent = `${state.quiz.index + 1} / ${state.quiz.questions.length}`;
     document.getElementById('quizScore').textContent = `Skor: ${state.quiz.score}`;
-    document.getElementById('quizTargetWord').textContent = q.item.word;
+    document.getElementById('quizUnitTag').textContent = q.item.unit
+      ? `${window.I18N.t('scopeUnitPrefix')} ${q.item.unit}`
+      : (q.item.category || '');
+    document.getElementById('quizLabel').textContent = q.isT2N
+      ? window.I18N.t('quizQuestionLabelTarget')
+      : window.I18N.t('quizQuestionLabelNative');
+    document.getElementById('quizTargetWord').textContent = q.isT2N ? q.item.word : q.item.meaning;
+    document.getElementById('quizAudioBtn').classList.toggle('hidden', !q.isT2N);
     document.getElementById('quizFeedback').innerHTML = '';
+    document.getElementById('quizNextBtn').classList.add('hidden');
 
-    const optsContainer = document.getElementById('quizOptions');
-    optsContainer.innerHTML = '';
+    const optsEl = document.getElementById('quizOptions');
+    const typeWrap = document.getElementById('quizTypingWrap');
 
-    q.options.forEach((opt, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'quiz-opt-btn';
-      btn.innerHTML = `<strong>${String.fromCharCode(65 + idx)})</strong> ${escapeHtml(opt.text)}`;
-      btn.onclick = () => onSelectQuizOption(btn, opt);
-      optsContainer.appendChild(btn);
-    });
+    if (state.quiz.mode === 'mc') {
+      typeWrap.classList.add('hidden');
+      optsEl.classList.remove('hidden');
+      optsEl.innerHTML = '';
+      q.options.forEach((opt, i) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'quiz-opt-btn';
+        btn.dataset.correct = opt.isCorrect ? 'true' : 'false';
+        btn.innerHTML = `<strong>${String.fromCharCode(65 + i)})</strong> ${escapeHtml(opt.text)}`;
+        btn.onclick = () => onSelectQuizOption(btn, opt.isCorrect);
+        optsEl.appendChild(btn);
+      });
+    } else {
+      optsEl.classList.add('hidden');
+      typeWrap.classList.remove('hidden');
+      const inp = document.getElementById('quizTypeInput');
+      inp.value = '';
+      inp.disabled = false;
+      inp.className = 'student-input quiz-type-input';
+      inp.focus();
+      document.getElementById('quizCheckBtn').disabled = false;
+    }
   }
 
-  function onSelectQuizOption(btnElement, option) {
+  function speakQuizPrompt() {
+    const q = state.quiz.questions[state.quiz.index];
+    if (q) speakWordById(q.item.id);
+  }
+
+  async function onSelectQuizOption(btnEl, isCorrect) {
     if (state.quiz.answered) return;
     state.quiz.answered = true;
+    const q = state.quiz.questions[state.quiz.index];
+    const allBtns = document.querySelectorAll('#quizOptions .quiz-opt-btn');
+    allBtns.forEach(b => { b.disabled = true; });
 
-    const q = state.quiz.questions[state.quiz.currentIndex];
-    const allBtns = document.querySelectorAll('.quiz-opt-btn');
-    allBtns.forEach(b => b.disabled = true);
-
-    const feedbackElem = document.getElementById('quizFeedback');
-
-    if (option.isCorrect) {
-      btnElement.classList.add('correct');
+    const fb = document.getElementById('quizFeedback');
+    if (isCorrect) {
+      btnEl.classList.add('correct');
       state.quiz.score++;
-      updateWordStatus(q.item.no, 'mastered');
-      feedbackElem.innerHTML = '<span style="color: #10b981;">✅ Harika! Doğru cevap.</span>';
+      await saveReview(q.item.id, 'good');
+      fb.innerHTML = `<span style="color:var(--success);">✅ ${escapeHtml(q.item.word)} = ${escapeHtml(q.item.meaning)}</span>`;
     } else {
-      btnElement.classList.add('wrong');
-      // Doğru butonu da yeşil yak
+      btnEl.classList.add('wrong');
+      // Exact data-correct match — fixes substring collision bug!
       allBtns.forEach(b => {
-        if (b.innerText.includes(q.options.find(o => o.isCorrect).text)) {
-          b.classList.add('correct');
-        }
+        if (b.dataset.correct === 'true') b.classList.add('correct');
       });
-      updateWordStatus(q.item.no, 'learning');
-      feedbackElem.innerHTML = `<span style="color: #ef4444;">❌ Yanlış! Doğru anlamı: ${q.item.meaning}</span>`;
+      state.quiz.missedItems.push(q.item);
+      await saveReview(q.item.id, 'again');
+      fb.innerHTML = `<span style="color:var(--danger);">❌ ${escapeHtml(q.item.word)} = ${escapeHtml(q.item.meaning)}</span>`;
     }
 
     document.getElementById('quizScore').textContent = `Skor: ${state.quiz.score}`;
+    document.getElementById('quizNextBtn').classList.remove('hidden');
+  }
 
-    // 1.4 saniye sonra sonraki soruya geç
-    setTimeout(() => {
-      if (state.quiz.currentIndex + 1 < state.quiz.total) {
-        state.quiz.currentIndex++;
-        renderQuizQuestion();
-      } else {
-        finishQuiz();
-      }
-    }, 1400);
+  async function checkTypingQuiz() {
+    if (state.quiz.answered) return;
+    const q = state.quiz.questions[state.quiz.index];
+    const inp = document.getElementById('quizTypeInput');
+    const val = inp.value.trim();
+    if (!val) return;
+    state.quiz.answered = true;
+    inp.disabled = true;
+    document.getElementById('quizCheckBtn').disabled = true;
+
+    const sim = evaluateAnswer(val, q.item, q.isT2N ? 't2n' : 'n2t');
+    const isOk = sim.score >= 80;
+    const fb = document.getElementById('quizFeedback');
+
+    if (isOk) {
+      inp.classList.add('sim-perfect');
+      state.quiz.score++;
+      await saveReview(q.item.id, 'good');
+      fb.innerHTML = `<span style="color:var(--success);">✅ %${sim.score} — ${escapeHtml(q.item.word)} = ${escapeHtml(q.item.meaning)}</span>`;
+    } else {
+      inp.classList.add('sim-low');
+      state.quiz.missedItems.push(q.item);
+      await saveReview(q.item.id, 'again');
+      fb.innerHTML = `<span style="color:var(--danger);">❌ %${sim.score} — ${escapeHtml(q.item.word)} = ${escapeHtml(q.item.meaning)}</span>`;
+    }
+    document.getElementById('quizScore').textContent = `Skor: ${state.quiz.score}`;
+    document.getElementById('quizNextBtn').classList.remove('hidden');
+  }
+
+  function nextQuizQuestion() {
+    if (state.quiz.index + 1 < state.quiz.questions.length) {
+      state.quiz.index++;
+      renderQuizQuestion();
+    } else {
+      finishQuiz();
+    }
   }
 
   function finishQuiz() {
-    document.getElementById('quizPlayingView').style.display = 'none';
-    const resultView = document.getElementById('quizResultView');
-    resultView.style.display = 'block';
+    document.getElementById('quizPlayingView').classList.add('hidden');
+    document.getElementById('quizResultView').classList.remove('hidden');
+    const total = state.quiz.questions.length;
+    const pct = total ? Math.round((state.quiz.score / total) * 100) : 0;
+    document.getElementById('quizFinalScore').textContent = `%${pct}`;
+    document.getElementById('quizFinalDetail').textContent = `${state.quiz.score} / ${total}`;
 
-    const percent = Math.round((state.quiz.score / state.quiz.total) * 100);
-    document.getElementById('quizFinalScore').textContent = `%${percent}`;
-    document.getElementById('quizFinalDetail').textContent = `${state.quiz.total} sorudan ${state.quiz.score} tanesini doğru bildiniz.`;
+    const missedEl = document.getElementById('quizMissedList');
+    const retryBtn = document.getElementById('quizRetryWrongBtn');
+    if (state.quiz.missedItems.length > 0) {
+      retryBtn.classList.remove('hidden');
+      missedEl.innerHTML = state.quiz.missedItems.map(m =>
+        `<div class="missed-item"><strong>${escapeHtml(m.word)}</strong><span>${escapeHtml(m.meaning)}</span></div>`
+      ).join('');
+    } else {
+      retryBtn.classList.add('hidden');
+      missedEl.innerHTML = '';
+    }
+    updateGlobalStats();
+  }
+
+  function retryMissedQuiz() {
+    if (!state.quiz.missedItems.length) return;
+    startQuizFromControls(state.quiz.missedItems);
+  }
+
+  // ==========================================================================
+  // SEKME 4: RESMİ AUZEF ÜNİTE SINAVI (70 Soru)
+  // ==========================================================================
+  function initExamTab() {
+    updateExamOverallBadge();
+    if (!state.exam.questions.length) {
+      startExam(state.scope.startsWith('unit:') ? 'unit' : 'vize');
+    }
+  }
+
+  function updateExamOverallBadge() {
+    const bank = window.AUZEF_EXAM || [];
+    const correctCount = bank.filter(q => state.examStatsMap[q.id] && state.examStatsMap[q.id].correct > 0 && !state.examStatsMap[q.id].lastWrong).length;
+    const el = document.getElementById('examOverallBadge');
+    if (el) el.textContent = `${correctCount} / ${bank.length}`;
+  }
+
+  function startExam(mode = 'vize', explicitUnit = null) {
+    const bank = window.AUZEF_EXAM || [];
+    let pool = [];
+
+    if (mode === 'unit') {
+      const u = explicitUnit || (state.scope.startsWith('unit:') ? Number(state.scope.slice(5)) : 1);
+      pool = bank.filter(q => q.unit === u);
+    } else if (mode === 'vize') {
+      pool = fisherYates(bank.filter(q => q.term === 'vize')).slice(0, 20);
+    } else if (mode === 'final') {
+      pool = fisherYates(bank).slice(0, 20);
+    } else if (mode === 'full') {
+      pool = bank.slice();
+    } else if (mode === 'wrong') {
+      pool = bank.filter(q => state.examStatsMap[q.id] && state.examStatsMap[q.id].lastWrong);
+      if (pool.length === 0) {
+        showToast(window.I18N.t('examNoWrong'));
+        return;
+      }
+    }
+
+    state.exam = {
+      mode,
+      questions: pool,
+      index: 0,
+      score: 0,
+      answered: false,
+      results: []
+    };
+
+    document.getElementById('examPlayingView').classList.remove('hidden');
+    document.getElementById('examResultView').classList.add('hidden');
+    renderExamQuestion();
+  }
+
+  function renderExamQuestion() {
+    const q = state.exam.questions[state.exam.index];
+    state.exam.answered = false;
+
+    document.getElementById('examCounter').textContent = `${state.exam.index + 1} / ${state.exam.questions.length}`;
+    document.getElementById('examUnitTag').textContent = `${window.I18N.t('scopeUnitPrefix')} ${q.unit}: ${q.unitTitle}`;
+    document.getElementById('examScore').textContent = `Skor: ${state.exam.score}`;
+    document.getElementById('examQuestionText').textContent = q.question;
+    document.getElementById('examPromptTr').textContent = q.promptTr || '';
+    document.getElementById('examFeedback').innerHTML = '';
+    document.getElementById('examNextBtn').classList.add('hidden');
+
+    const hintBox = document.getElementById('examGrammarHintBox');
+    hintBox.classList.add('hidden');
+    const gram = (window.AUZEF_GRAMMAR || []).find(g => g.unit === q.unit);
+    if (gram && gram.topics.length) {
+      const t = gram.topics[0];
+      hintBox.innerHTML = `<strong>${escapeHtml(t.title)}</strong><p style="margin-top:4px;">${escapeHtml(t.summary)}</p>` +
+        (t.tip ? `<p style="margin-top:4px;font-style:italic;">💡 ${escapeHtml(t.tip)}</p>` : '');
+    } else {
+      hintBox.innerHTML = '';
+    }
+
+    const optsEl = document.getElementById('examOptions');
+    optsEl.innerHTML = '';
+    q.options.forEach((optText, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'quiz-opt-btn';
+      btn.dataset.correct = (i === q.correctIndex) ? 'true' : 'false';
+      btn.innerHTML = `<strong>${String.fromCharCode(65 + i)})</strong> ${escapeHtml(optText)}`;
+      btn.onclick = () => onSelectExamOption(btn, i === q.correctIndex);
+      optsEl.appendChild(btn);
+    });
+  }
+
+  function toggleExamGrammarHint() {
+    document.getElementById('examGrammarHintBox').classList.toggle('hidden');
+  }
+
+  async function onSelectExamOption(btnEl, isCorrect) {
+    if (state.exam.answered) return;
+    state.exam.answered = true;
+    const q = state.exam.questions[state.exam.index];
+    const btns = document.querySelectorAll('#examOptions .quiz-opt-btn');
+    btns.forEach(b => { b.disabled = true; });
+
+    const fb = document.getElementById('examFeedback');
+    if (isCorrect) {
+      btnEl.classList.add('correct');
+      state.exam.score++;
+      fb.innerHTML = `<span style="color:var(--success);">✅ ${escapeHtml(q.answer)}</span>`;
+    } else {
+      btnEl.classList.add('wrong');
+      btns.forEach(b => { if (b.dataset.correct === 'true') b.classList.add('correct'); });
+      fb.innerHTML = `<span style="color:var(--danger);">❌ ${escapeHtml(q.answer)}</span>`;
+    }
+
+    const prev = state.examStatsMap[q.id] || { questionId: q.id, unit: q.unit, attempts: 0, correct: 0, lastWrong: false, lastAt: null };
+    prev.attempts++;
+    if (isCorrect) prev.correct++;
+    prev.lastWrong = !isCorrect;
+    prev.lastAt = Date.now();
+    state.examStatsMap[q.id] = prev;
+    await window.DilciDB.put('examStats', prev);
+
+    state.exam.results.push({ question: q, correct: isCorrect });
+    document.getElementById('examScore').textContent = `Skor: ${state.exam.score}`;
+    document.getElementById('examNextBtn').classList.remove('hidden');
+    updateExamOverallBadge();
+  }
+
+  function nextExamQuestion() {
+    if (state.exam.index + 1 < state.exam.questions.length) {
+      state.exam.index++;
+      renderExamQuestion();
+    } else {
+      finishExam();
+    }
+  }
+
+  function finishExam() {
+    document.getElementById('examPlayingView').classList.add('hidden');
+    document.getElementById('examResultView').classList.remove('hidden');
+    const total = state.exam.questions.length;
+    const pct = total ? Math.round((state.exam.score / total) * 100) : 0;
+    document.getElementById('examFinalScore').textContent = `%${pct}`;
+    document.getElementById('examFinalDetail').textContent = `${state.exam.score} / ${total}`;
+
+    const byUnit = {};
+    state.exam.results.forEach(r => {
+      const u = r.question.unit;
+      if (!byUnit[u]) byUnit[u] = { ok: 0, tot: 0 };
+      byUnit[u].tot++;
+      if (r.correct) byUnit[u].ok++;
+    });
+
+    document.getElementById('examBreakdown').innerHTML = Object.keys(byUnit)
+      .sort((a, b) => Number(a) - Number(b))
+      .map(u => `<div class="breakdown-item"><span>${window.I18N.t('scopeUnitPrefix')} ${u}</span><strong>${byUnit[u].ok} / ${byUnit[u].tot}</strong></div>`)
+      .join('');
+
+    const hasWrong = state.exam.results.some(r => !r.correct);
+    document.getElementById('examRetryWrongBtn').classList.toggle('hidden', !hasWrong);
+  }
+
+  // ==========================================================================
+  // SEKME 5: DİLBİLGİSİ
+  // ==========================================================================
+  function renderGrammarTab() {
+    const list = document.getElementById('grammarList');
+    if (!list) return;
+    let units = window.AUZEF_GRAMMAR || [];
+    if (state.scope === 'vize') units = units.filter(u => u.term === 'vize');
+    else if (state.scope === 'final') units = units.filter(u => u.term === 'final');
+    else if (state.scope.startsWith('unit:')) {
+      const n = Number(state.scope.slice(5));
+      units = units.filter(u => u.unit === n);
+    }
+
+    document.getElementById('grammarScopeLabel').textContent = `${units.length} ${window.I18N.t('scopeUnitPrefix')}`;
+    list.innerHTML = units.map(g => `
+      <article class="grammar-card">
+        <div class="grammar-card-head">
+          <h3>${window.I18N.t('scopeUnitPrefix')} ${g.unit}: ${escapeHtml(g.unitTitle)}</h3>
+          <span class="badge-pill ${g.term === 'vize' ? 'badge-due' : 'badge-learning'}">${g.term.toUpperCase()}</span>
+        </div>
+        ${g.topics.map(t => `
+          <div class="grammar-topic">
+            <h4>${escapeHtml(t.title)}</h4>
+            <p>${escapeHtml(t.summary)}</p>
+            ${t.formula ? `<div class="grammar-formula">${escapeHtml(t.formula)}</div>` : ''}
+            ${t.examples && t.examples.length ? `<ul class="grammar-examples">${t.examples.map(ex => `<li><strong>${escapeHtml(ex.en)}</strong> — <span>${escapeHtml(ex.tr)}</span></li>`).join('')}</ul>` : ''}
+            ${t.tip ? `<div class="grammar-tip">💡 <strong>${escapeHtml(window.I18N.t('grammarTipLabel'))}:</strong> ${escapeHtml(t.tip)}</div>` : ''}
+          </div>
+        `).join('')}
+        <div class="grammar-actions">
+          <button type="button" class="btn btn-xs" onclick="window.app.focusUnitAndTab(${g.unit}, 'table')">📋 ${escapeHtml(window.I18N.t('grammarActionWords'))}</button>
+          <button type="button" class="btn btn-xs" onclick="window.app.focusUnitAndTab(${g.unit}, 'flashcard')">🎴 ${escapeHtml(window.I18N.t('grammarActionFlashcard'))}</button>
+          <button type="button" class="btn btn-xs btn-primary" onclick="window.app.focusUnitExam(${g.unit})">📝 ${escapeHtml(window.I18N.t('grammarActionExam'))}</button>
+        </div>
+      </article>
+    `).join('');
+  }
+
+  function focusUnitAndTab(unit, tab) {
+    state.activeDeckId = 'auzef-yd1';
+    state.scope = `unit:${unit}`;
+    renderSelectors();
+    updateContextTabVisibility();
+    switchTab(tab);
+  }
+
+  function focusUnitExam(unit) {
+    state.activeDeckId = 'auzef-yd1';
+    state.scope = `unit:${unit}`;
+    renderSelectors();
+    updateContextTabVisibility();
+    switchTab('exam');
+    startExam('unit', unit);
+  }
+
+  // ==========================================================================
+  // SEKME 6: İSTATİSTİKLER & DESTE YÖNETİMİ
+  // ==========================================================================
+  function updateGlobalStats() {
+    const words = getScopedWords();
+    let mastered = 0, learning = 0, newCount = 0, due = 0;
+    words.forEach(w => {
+      const p = getProgress(w.id);
+      if (p.status === 'mastered') mastered++;
+      else if (p.status === 'learning') learning++;
+      else newCount++;
+      if (window.SRS.isDue(p)) due++;
+    });
+
+    const act = window.SRS.normalizeDailyActivity(state.dailyActivity);
+    state.dailyActivity = act;
+
+    setText('globalGoalBadge', `🔥 ${act.todayCount} / ${act.dailyGoal} ${window.I18N.t('dailyGoal')}`);
+    setText('globalDueBadge', `⏰ ${due} ${window.I18N.t('dueBadge')}`);
+    setText('globalNewCount', `${newCount} ${window.I18N.t('newCount')}`);
+    setText('globalLearningCount', `${learning} ${window.I18N.t('learningCount')}`);
+    setText('globalMasteredCount', `${mastered} ${window.I18N.t('masteredCount')}`);
+
+    const total = words.length;
+    const pct = total ? Math.round((mastered / total) * 100) : 0;
+    const fill = document.getElementById('progressFill');
+    if (fill) fill.style.width = `${pct}%`;
+    setText('progressText', `%${pct} (${mastered}/${total})`);
+  }
+
+  function renderStatsTab() {
+    const words = getScopedWords();
+    let mastered = 0, learning = 0, newCount = 0, due = 0;
+    words.forEach(w => {
+      const p = getProgress(w.id);
+      if (p.status === 'mastered') mastered++;
+      else if (p.status === 'learning') learning++;
+      else newCount++;
+      if (window.SRS.isDue(p)) due++;
+    });
+
+    setText('statTotalWords', words.length);
+    setText('statMastered', mastered);
+    setText('statLearning', learning);
+    setText('statDue', due);
+    setText('statNew', newCount);
+    setText('statStreak', state.dailyActivity ? (state.dailyActivity.streakDays || 0) : 0);
+
+    // 14-unit mastery map
+    const mapSection = document.getElementById('unitMasterySection');
+    const mapGrid = document.getElementById('unitMapGrid');
+    if (hasExamPack()) {
+      mapSection.classList.remove('hidden');
+      const auzefWords = window.AUZEF_WORDS || [];
+      const examBank = window.AUZEF_EXAM || [];
+      mapGrid.innerHTML = (window.AUZEF_UNITS || []).map(u => {
+        const uw = auzefWords.filter(w => w.unit === u.unit);
+        const um = uw.filter(w => getProgress(w.id).status === 'mastered').length;
+        const pct = uw.length ? Math.round((um / uw.length) * 100) : 0;
+        const uq = examBank.filter(q => q.unit === u.unit);
+        const uqOk = uq.filter(q => state.examStatsMap[q.id] && state.examStatsMap[q.id].correct > 0 && !state.examStatsMap[q.id].lastWrong).length;
+        return `
+          <div class="unit-map-card">
+            <div class="unit-map-top">
+              <span>${window.I18N.t('scopeUnitPrefix')} ${u.unit}: ${escapeHtml(u.title)}</span>
+              <span class="badge-pill ${pct >= 80 ? 'badge-mastered' : 'badge-due'}">%${pct}</span>
+            </div>
+            <div class="progress-bar-bg"><div class="progress-bar-fill" style="width:${pct}%"></div></div>
+            <div class="unit-map-meta">
+              <span>${um}/${uw.length}</span>
+              <span>Sınav: ${uqOk}/${uq.length}</span>
+              <button type="button" class="btn btn-xs" onclick="window.app.focusUnitAndTab(${u.unit}, 'table')">${escapeHtml(window.I18N.t('statsStudyBtn'))}</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    } else {
+      mapSection.classList.add('hidden');
+    }
+
+    // Weak words
+    const weak = getWordsForDeckId(state.activeDeckId)
+      .map(w => ({ word: w, prog: getProgress(w.id) }))
+      .filter(x => (x.prog.wrongCount || 0) > 0)
+      .sort((a, b) => b.prog.wrongCount - a.prog.wrongCount)
+      .slice(0, 15);
+
+    const weakEl = document.getElementById('weakWordsList');
+    weakEl.innerHTML = weak.length
+      ? weak.map(x => `<div class="weak-item"><span><strong>${escapeHtml(x.word.word)}</strong> — ${escapeHtml(x.word.meaning)}</span><span class="badge-pill badge-new">×${x.prog.wrongCount}</span></div>`).join('')
+      : `<p class="muted">${escapeHtml(window.I18N.t('statsNoWeak'))}</p>`;
+
+    // Deck management
+    const decksEl = document.getElementById('decksList');
+    decksEl.innerHTML = getAllDecks().map(d => {
+      const lang = window.getLanguage(d.targetLang || 'en-US');
+      const count = getWordsForDeckId(d.id).length;
+      const safeId = escapeAttr(d.id);
+      const name = d.id === 'auzef-yd1' ? window.I18N.t('deckAuzef') : (d.id === 'core-100' ? window.I18N.t('deckCore') : d.name);
+      return `
+        <div class="deck-item">
+          <div class="deck-item-info">
+            <strong>${lang.flag} ${escapeHtml(name)}</strong>
+            <span>${count} kelime • ${escapeHtml(d.targetLang)} → ${escapeHtml(d.nativeLang)}</span>
+          </div>
+          <div class="button-group">
+            <button type="button" class="btn btn-xs btn-primary" onclick="window.app.selectDeck('${safeId}')">${escapeHtml(window.I18N.t('statsStudyBtn'))}</button>
+            ${!d.isBuiltIn ? `<button type="button" class="btn btn-xs btn-danger" onclick="window.app.deleteDeck('${safeId}')">${escapeHtml(window.I18N.t('statsDeleteBtn'))}</button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function selectDeck(deckId) {
+    state.activeDeckId = deckId;
+    state.scope = 'all';
+    await window.DilciDB.setMeta('activeDeckId', deckId);
+    renderSelectors();
+    updateContextTabVisibility();
+    switchTab('table');
+  }
+
+  async function deleteDeck(deckId) {
+    const msg = state.uiLang === 'en' ? 'Delete this deck and all its words?' : 'Bu desteyi ve içindeki tüm kelimeleri silmek istiyor musunuz?';
+    if (!confirm(msg)) return;
+    await window.DilciDB.deleteDeckWithWords(deckId);
+    state.customDecks = state.customDecks.filter(d => d.id !== deckId);
+    state.customWords = state.customWords.filter(w => w.deckId !== deckId);
+    if (state.activeDeckId === deckId) state.activeDeckId = 'auzef-yd1';
+    renderSelectors();
+    updateContextTabVisibility();
+    renderStatsTab();
+    updateGlobalStats();
+  }
+
+  function practiceWeakWords() {
+    const weak = getWordsForDeckId(state.activeDeckId)
+      .filter(w => (getProgress(w.id).wrongCount || 0) > 0 || getProgress(w.id).status === 'learning');
+    if (weak.length === 0) {
+      showToast(window.I18N.t('statsNoWeak'));
+      return;
+    }
+    switchTab('flashcard');
+    initFlashcards('all', weak);
+  }
+
+  async function exportFullBackup() {
+    const data = await window.DilciDB.exportBackup();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dilci-backup-${window.SRS.getTodayDateStr()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(window.I18N.t('toastBackupExported'));
+  }
+
+  async function importFullBackupFile(inputEl) {
+    const file = inputEl.files && inputEl.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      await window.DilciDB.importBackup(parsed);
+      showToast(window.I18N.t('toastBackupRestored'));
+      setTimeout(() => location.reload(), 600);
+    } catch (e) {
+      showToast(window.I18N.t('toastInvalidBackup'));
+    }
+    inputEl.value = '';
+  }
+
+  async function resetAllProgress() {
+    const msg = state.uiLang === 'en' ? 'Reset all learning progress and exam stats? (Custom decks are kept)' : 'Tüm öğrenme ilerlemesi ve sınav istatistikleri sıfırlansın mı? (Özel desteler korunur)';
+    if (!confirm(msg)) return;
+    state.progressMap = {};
+    state.examStatsMap = {};
+    state.answersMap = {};
+    state.dailyActivity = window.SRS.createEmptyDailyActivity();
+    await Promise.all([
+      window.DilciDB.clearStore('progress'),
+      window.DilciDB.clearStore('examStats'),
+      window.DilciDB.clearStore('answers'),
+      window.DilciDB.setMeta('dailyActivity', state.dailyActivity)
+    ]);
+    refreshActiveTab();
     updateGlobalStats();
   }
 
   // ==========================================================================
-  // SEKME 4: İSTATİSTİKLER VE DESTE YÖNETİMİ
+  // SMART IMPORT & NEW DECK MODAL
   // ==========================================================================
-  function renderStatsTab() {
-    let mastered = 0;
-    let learning = 0;
-    let newCount = 0;
-
-    state.words.forEach(w => {
-      const st = state.stats[w.no] || { status: 'new' };
-      if (st.status === 'mastered') mastered++;
-      else if (st.status === 'learning') learning++;
-      else newCount++;
-    });
-
-    document.getElementById('statTotalWords').textContent = state.words.length;
-    document.getElementById('statMastered').textContent = mastered;
-    document.getElementById('statLearning').textContent = learning;
-    document.getElementById('statNew').textContent = newCount;
+  function openImportModal(forceNewDeck = false) {
+    const sel = document.getElementById('importDestSelect');
+    const decks = getAllDecks();
+    sel.innerHTML = `<option value="__new__">${escapeHtml(window.I18N.t('modalNewDeckOpt'))}</option>` +
+      decks.map(d => `<option value="${escapeAttr(d.id)}">${escapeHtml(d.name)}</option>`).join('');
+    sel.value = forceNewDeck ? '__new__' : (state.activeDeckId === 'all' ? '__new__' : state.activeDeckId);
+    onImportDestChange();
+    state.importPreviewRows = [];
+    document.getElementById('importInput').value = '';
+    document.getElementById('importPreviewSection').classList.add('hidden');
+    document.getElementById('importModal').classList.add('active');
   }
 
-  // Kelime öğrenme durumunu güncelle
-  function updateWordStatus(no, newStatus) {
-    if (!state.stats[no]) {
-      state.stats[no] = { status: newStatus, correctCount: 0, wrongCount: 0 };
+  function closeImportModal() {
+    document.getElementById('importModal').classList.remove('active');
+  }
+
+  function onImportDestChange() {
+    const isNew = document.getElementById('importDestSelect').value === '__new__';
+    document.getElementById('newDeckFields').classList.toggle('hidden', !isNew);
+  }
+
+  async function handleImportFile(file) {
+    if (!file) return;
+    const text = await file.text();
+    document.getElementById('importInput').value = text;
+    runImportPreviewFromTextarea();
+  }
+
+  function runImportPreviewFromTextarea() {
+    const raw = document.getElementById('importInput').value;
+    if (!raw.trim()) {
+      document.getElementById('importPreviewSection').classList.add('hidden');
+      state.importPreviewRows = [];
+      return;
     }
-    state.stats[no].status = newStatus;
-    localStorage.setItem(STORAGE_KEYS.STATS, JSON.stringify(state.stats));
+    const res = window.Importer.parseText(raw);
+    setImportPreview(res.format, res.rows, res.skipped);
   }
 
-  // Genel ilerleme ve sayaçları güncelleme
-  function updateGlobalStats() {
-    let mastered = 0;
-    let learning = 0;
-    let newCount = 0;
-
-    state.words.forEach(w => {
-      const st = state.stats[w.no] || { status: 'new' };
-      if (st.status === 'mastered') mastered++;
-      else if (st.status === 'learning') learning++;
-      else newCount++;
-    });
-
-    const badgeMastered = document.getElementById('globalMasteredCount');
-    const badgeLearning = document.getElementById('globalLearningCount');
-    const badgeNew = document.getElementById('globalNewCount');
-
-    if (badgeMastered) badgeMastered.textContent = `${mastered} Ezberlendi`;
-    if (badgeLearning) badgeLearning.textContent = `${learning} Tekrar`;
-    if (badgeNew) badgeNew.textContent = `${newCount} Yeni`;
-
-    // İlerleme çubuğu
-    const total = state.words.length;
-    const percent = total > 0 ? Math.round((mastered / total) * 100) : 0;
-    const fill = document.getElementById('progressFill');
-    const txt = document.getElementById('progressText');
-    if (fill) fill.style.width = `${percent}%`;
-    if (txt) txt.textContent = `%${percent} (${mastered}/${total})`;
-  }
-
-  // ==========================================================================
-  // TOPLU VERİ İÇE / DIŞA AKTARMA
-  // ==========================================================================
-  function openBulkModal() {
-    const modal = document.getElementById('bulkModal');
-    if (modal) {
-      modal.classList.add('active');
-      document.getElementById('bulkInput').focus();
+  function setImportPreview(format, rows, skipped) {
+    state.importPreviewRows = rows || [];
+    const sec = document.getElementById('importPreviewSection');
+    if (state.importPreviewRows.length === 0) {
+      sec.classList.add('hidden');
+      return;
     }
+    sec.classList.remove('hidden');
+    document.getElementById('previewMeta').textContent = `${format} • ${state.importPreviewRows.length} kayıt${skipped ? ` (${skipped} atlandı)` : ''}`;
+    document.getElementById('importPreviewBody').innerHTML = state.importPreviewRows.slice(0, 8).map((r, i) => `
+      <tr>
+        <td>${i + 1}</td>
+        <td><strong>${escapeHtml(r.word)}</strong></td>
+        <td>${escapeHtml(r.meaning)}</td>
+        <td>${escapeHtml(r.example)}</td>
+      </tr>
+    `).join('') + (state.importPreviewRows.length > 8 ? `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);">+${state.importPreviewRows.length - 8} ...</td></tr>` : '');
   }
 
-  function closeBulkModal() {
-    const modal = document.getElementById('bulkModal');
-    if (modal) modal.classList.remove('active');
+  function swapImportPreview() {
+    state.importPreviewRows = window.Importer.swapWordMeaning(state.importPreviewRows);
+    setImportPreview('⇄', state.importPreviewRows, 0);
   }
 
-  function saveBulkData() {
-    const raw = document.getElementById('bulkInput').value.trim();
-    if (!raw) {
-      alert('Lütfen eklenecek verileri girin.');
+  async function saveImportData() {
+    if (state.importPreviewRows.length === 0) {
+      runImportPreviewFromTextarea();
+    }
+    if (state.importPreviewRows.length === 0) {
+      showToast(state.uiLang === 'en' ? 'No words parsed.' : 'Ayrıştırılacak kelime bulunamadı.');
       return;
     }
 
-    let newEntries = [];
-
-    // JSON formatı kontrolü
-    if (raw.startsWith('[') && raw.endsWith(']')) {
-      try {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          newEntries = parsed.map(item => ({
-            word: item.word || item.kelime || '',
-            meaning: item.meaning || item.anlam || item.cevirisi || '',
-            example: item.example || item.ornek || ''
-          }));
-        }
-      } catch (err) {}
+    let targetDeckId = document.getElementById('importDestSelect').value;
+    if (targetDeckId === '__new__') {
+      const name = document.getElementById('newDeckName').value.trim() || `Deste ${state.customDecks.length + 1}`;
+      const customCode = document.getElementById('newDeckCustomCode').value.trim();
+      const targetLang = customCode || document.getElementById('newDeckTargetLang').value || 'en-US';
+      const nativeLang = document.getElementById('newDeckNativeLang').value || 'tr-TR';
+      targetDeckId = 'deck-' + Date.now();
+      const newDeck = {
+        id: targetDeckId,
+        name,
+        targetLang,
+        nativeLang,
+        description: '',
+        isBuiltIn: false,
+        hasExam: false,
+        hasGrammar: false,
+        createdAt: Date.now()
+      };
+      state.customDecks.push(newDeck);
+      await window.DilciDB.put('decks', newDeck);
     }
 
-    // Satır satır okuma (Tab, Pipe |, Noktalı virgül ;)
-    if (newEntries.length === 0) {
-      const lines = raw.split('\n');
-      lines.forEach(line => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-
-        let parts = [];
-        if (trimmed.includes('\t')) parts = trimmed.split('\t');
-        else if (trimmed.includes('|')) parts = trimmed.split('|');
-        else if (trimmed.includes(';')) parts = trimmed.split(';');
-        else if (trimmed.includes(',')) parts = trimmed.split(',');
-        else parts = [trimmed];
-
-        const word = (parts[0] || '').trim();
-        const meaning = (parts[1] || '').trim();
-        const example = (parts[2] || '').trim();
-
-        if (word) {
-          newEntries.push({ word, meaning, example });
-        }
-      });
-    }
-
-    if (newEntries.length === 0) {
-      alert('Hiçbir kelime ayrıştırılamadı. Lütfen biçimi kontrol edin.');
-      return;
-    }
-
-    // Mevcut en yüksek No'yu bul
-    let maxNo = 0;
-    state.words.forEach(w => {
-      const n = parseInt(w.no, 10);
-      if (!isNaN(n) && n > maxNo) maxNo = n;
-    });
-
-    const formatted = newEntries.map((e, idx) => ({
-      no: maxNo + idx + 1,
-      word: e.word,
-      meaning: e.meaning,
-      example: e.example
+    const baseTs = Date.now();
+    const newWords = state.importPreviewRows.map((r, i) => ({
+      id: `${targetDeckId}-${baseTs}-${i}`,
+      deckId: targetDeckId,
+      unit: Number(r.unit) || 0,
+      category: r.category || '',
+      word: r.word,
+      meaning: r.meaning,
+      example: r.example || ''
     }));
 
-    // LocalStorage'a ekle
-    try {
-      const saved = localStorage.getItem(STORAGE_KEYS.CUSTOM_WORDS);
-      let list = saved ? JSON.parse(saved) : [];
-      list = [...list, ...formatted];
-      localStorage.setItem(STORAGE_KEYS.CUSTOM_WORDS, JSON.stringify(list));
-    } catch (e) {}
+    state.customWords.push(...newWords);
+    await window.DilciDB.putMany('words', newWords);
 
-    state.words = [...state.words, ...formatted];
-    document.getElementById('bulkInput').value = '';
-    closeBulkModal();
-    renderTable();
-    updateGlobalStats();
-    showToast(`${formatted.length} yeni kelime başarıyla eklendi! 🎉`);
+    state.activeDeckId = targetDeckId;
+    state.scope = 'all';
+    await window.DilciDB.setMeta('activeDeckId', targetDeckId);
+
+    closeImportModal();
+    renderSelectors();
+    updateContextTabVisibility();
+    populateVoiceSelect();
+    switchTab('table');
+    showToast(window.I18N.t('toastAddedWords', { count: newWords.length }));
   }
 
-  // JSON Dışa Aktarma
-  function exportDataJson() {
-    const jsonText = JSON.stringify(state.words, null, 2);
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(jsonText).then(() => {
-        showToast('Tüm kelime listesi panoya JSON olarak kopyalandı! 📋');
-      }).catch(() => {
-        prompt('Kelime listesini kopyalayabilirsiniz:', jsonText);
-      });
-    } else {
-      prompt('Kelime listesini kopyalayabilirsiniz:', jsonText);
-    }
-  }
-
-  // Tüm cevapları sıfırlama
-  function clearAllAnswers() {
-    if (confirm('Yazdığınız tüm cevapları sıfırlamak istediğinize emin misiniz?')) {
-      state.answers = {};
-      localStorage.removeItem(STORAGE_KEYS.ANSWERS);
-      renderTable();
-      updateGlobalStats();
-      showToast('Tüm cevaplar temizlendi.');
-    }
-  }
-
-  // Klavye Kısayolları (Flashcard için)
-  function setupKeyboardShortcuts() {
-    window.addEventListener('keydown', (e) => {
-      if (state.activeTab === 'flashcard') {
-        // Eğer bir inputta yazmıyorsa
-        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-
-        if (e.code === 'Space' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-          e.preventDefault();
-          flipFlashcard();
-        } else if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          nextFlashcard();
-        } else if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          prevFlashcard();
-        } else if (e.key.toLowerCase() === 'z') {
-          answerFlashcard(false); // Zor
-        } else if (e.key.toLowerCase() === 'k') {
-          answerFlashcard(true); // Kolay
-        }
-      }
-    });
-  }
-
-  // Yardımcı Fonksiyonlar
+  // ==========================================================================
+  // UTILITIES
+  // ==========================================================================
   function getStatusLabel(status) {
-    if (status === 'mastered') return 'Ezberlendi';
-    if (status === 'learning') return 'Tekrar Edilecek';
-    return 'Yeni';
+    if (status === 'mastered') return window.I18N.t('statusMastered');
+    if (status === 'learning') return window.I18N.t('statusLearning');
+    return window.I18N.t('statusNew');
+  }
+
+  function setText(id, val) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(val);
   }
 
   function escapeHtml(text) {
@@ -777,41 +1766,70 @@
       .replace(/'/g, '&#039;');
   }
 
-  function escapeJsString(str) {
-    if (!str) return '';
-    return str.replace(/'/g, "\\'").replace(/"/g, '\\"');
+  function escapeAttr(text) {
+    return escapeHtml(text);
   }
 
+  function cssEscape(str) {
+    return String(str).replace(/["\\]/g, '\\$&');
+  }
+
+  let toastTimer = null;
   function showToast(msg) {
     const toast = document.getElementById('toast');
     if (!toast) return;
     toast.textContent = msg;
     toast.classList.add('show');
-    setTimeout(() => {
-      toast.classList.remove('show');
-    }, 2800);
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 2600);
   }
 
-  // Global namespace
   window.app = {
-    speakWord,
+    installPwa,
+    toggleTheme,
+    toggleUiLang,
+    toggleAudioPopover,
+    clearAudioCache,
+    testAudio,
+    toggleDirection,
     switchTab,
+    onTableFilterChange,
     onTableInput,
     onInputKeydown,
     toggleRowPeek,
     toggleAllMeanings,
     toggleAllExamples,
-    openBulkModal,
-    closeBulkModal,
-    saveBulkData,
-    exportDataJson,
+    markWordReview,
+    speakWordById,
     clearAllAnswers,
+    initFlashcards,
+    shuffleFlashcards,
     flipFlashcard,
     nextFlashcard,
     prevFlashcard,
-    answerFlashcard,
-    initFlashcards,
-    startQuiz
+    speakCurrentFlashcard,
+    rateFlashcard,
+    startQuizFromControls,
+    speakQuizPrompt,
+    checkTypingQuiz,
+    nextQuizQuestion,
+    retryMissedQuiz,
+    startExam,
+    toggleExamGrammarHint,
+    nextExamQuestion,
+    focusUnitAndTab,
+    focusUnitExam,
+    selectDeck,
+    deleteDeck,
+    practiceWeakWords,
+    exportFullBackup,
+    importFullBackupFile,
+    resetAllProgress,
+    openImportModal,
+    closeImportModal,
+    onImportDestChange,
+    handleImportFile,
+    swapImportPreview,
+    saveImportData
   };
-
 })();
