@@ -3,7 +3,7 @@
  * Online iken her zaman uyumlu en güncel HTML/JS/CSS yükler (sürüm çakışması sıfır).
  * Offline iken önbellekteki tam uygulamayı anında sunar.
  */
-const CACHE_NAME = 'dilci-shell-v5';
+const CACHE_NAME = 'dilci-shell-v6';
 const APP_SHELL = [
   './',
   './index.html',
@@ -26,6 +26,7 @@ const APP_SHELL = [
   './js/modules/table-dynamic.js',
   './js/modules/flashcard-quiz.js',
   './js/modules/auzef-exam-ui.js',
+  './js/modules/yds-exam-ui.js',
   './js/modules/studio-import-ui.js',
   './js/app.js'
 ];

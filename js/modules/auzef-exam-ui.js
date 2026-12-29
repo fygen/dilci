@@ -268,7 +268,7 @@
 
     const elapsedSec = Math.max(1, Math.round((Date.now() - (c.state.exam.startedAt || Date.now())) / 1000));
     const session = {
-      id: `sess-${Date.now()}`, mode: c.state.exam.mode, style: c.state.exam.style,
+      id: `sess-${Date.now()}`, workspace: 'auzef', mode: c.state.exam.mode, style: c.state.exam.style,
       score: c.state.exam.score, total, percent: pct, durationSec: elapsedSec, finishedAt: Date.now()
     };
     c.state.examSessions.unshift(session);
@@ -314,11 +314,12 @@
     const c = core();
     const el = document.getElementById('examHistoryList');
     if (!el) return;
-    if (!c.state.examSessions || c.state.examSessions.length === 0) {
+    const auzefSessions = (c.state.examSessions || []).filter(s => !s.workspace || s.workspace === 'auzef');
+    if (auzefSessions.length === 0) {
       el.innerHTML = `<p class="muted">${c.escapeHtml(window.I18N.t('examNoHistory'))}</p>`;
       return;
     }
-    el.innerHTML = c.state.examSessions.slice(0, 10).map(s => {
+    el.innerHTML = auzefSessions.slice(0, 10).map(s => {
       const d = new Date(s.finishedAt || Date.now());
       const dateStr = `${d.toLocaleDateString()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
       return `<div class="exam-history-row">

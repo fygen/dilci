@@ -17,6 +17,7 @@
   <header class="header-card">
     <div class="workspace-switcher" role="tablist" aria-label="Workspace">
       <button type="button" class="ws-btn active" id="wsBtnAuzef" onclick="window.app.switchWorkspace('auzef')" data-i18n="wsAuzef">🎓 AUZEF Yabancı Dil I</button>
+      <button type="button" class="ws-btn" id="wsBtnYds" onclick="window.app.switchWorkspace('yds')" data-i18n="wsYds">🎯 YDS / KPDS</button>
       <button type="button" class="ws-btn" id="wsBtnStudio" onclick="window.app.switchWorkspace('studio')" data-i18n="wsStudio">🌍 Dil Stüdyosu</button>
     </div>
 
@@ -82,6 +83,14 @@
     <!-- Evrensel Deste & Ünite Filtre Çubuğu -->
     <div class="context-bar">
       <div class="context-selects">
+        <label class="inline-field hidden" id="ydsSourceWrap">
+          <span data-i18n="ydsSourceLabel">Kaynak:</span>
+          <select id="ydsSourceSelect" class="select-input" onchange="window.app.onYdsSourceChange(this.value)">
+            <option value="yds" data-i18n="ydsSourceYds">YDS (2013–2026)</option>
+            <option value="kpds" data-i18n="ydsSourceKpds">KPDS (2006–2012)</option>
+            <option value="both" data-i18n="ydsSourceBoth">YDS + KPDS (Birleşik)</option>
+          </select>
+        </label>
         <label class="inline-field hidden" id="deckSelectWrap">
           <span data-i18n="deckLabel">Deste:</span>
           <select id="deckSelect" class="select-input"></select>
@@ -340,11 +349,11 @@
   </section>
 
   <!-- ====================================================================== -->
-  <!-- SEKME 4: RESMİ AUZEF ÜNİTE SINAVI (70 SORU)                           -->
+  <!-- SEKME 4: RESMİ AUZEF / YDS / KPDS SINAVI                               -->
   <!-- ====================================================================== -->
   <section id="tab-exam" class="tab-content">
     <div class="exam-view">
-      <div class="panel-card">
+      <div class="panel-card" id="auzefExamPanel">
         <div class="panel-header-inline">
           <h2 data-i18n="examTitle">AUZEF Resmi Ünite Sınavları (70 Soru)</h2>
           <span class="badge-pill badge-mastered" id="examOverallBadge">0 / 70</span>
@@ -362,6 +371,31 @@
         </div>
       </div>
 
+      <div class="panel-card hidden" id="ydsExamPanel">
+        <div class="panel-header-inline">
+          <h2 data-i18n="ydsExamTitle">YDS / KPDS Çıkmış Sınavlar</h2>
+          <span class="badge-pill badge-mastered" id="ydsExamOverallBadge">0 / 0</span>
+        </div>
+        <div class="exam-style-bar">
+          <button type="button" class="btn btn-xs active-pill" id="btnYdsExamPractice" onclick="window.app.setYdsExamStyle('practice')" data-i18n="examStylePractice">📖 Pratik Modu (Anlık)</button>
+          <button type="button" class="btn btn-xs" id="btnYdsExamMock" onclick="window.app.setYdsExamStyle('mock')" data-i18n="examStyleMock">⏱️ Gerçek Sınav Modu (Süreli)</button>
+        </div>
+        <div class="yds-exam-bar">
+          <div class="yds-exam-group">
+            <select id="ydsExamSelect" class="select-input select-sm"></select>
+            <button type="button" class="btn btn-sm btn-primary" onclick="window.app.startYdsExam('exam')" data-i18n="ydsStartExamBtn">📝 Sınavı Başlat</button>
+          </div>
+          <div class="yds-exam-group">
+            <select id="ydsSectionSelect" class="select-input select-sm"></select>
+            <button type="button" class="btn btn-sm" onclick="window.app.startYdsExam('section')" data-i18n="ydsStartSectionBtn">🎯 Tip Çalış (20 Soru)</button>
+          </div>
+          <div class="yds-exam-group">
+            <button type="button" class="btn btn-sm" onclick="window.app.startYdsExam('mini')" data-i18n="ydsMiniMockBtn">⚡ Mini Deneme (20 Soru / 45 dk)</button>
+            <button type="button" class="btn btn-sm btn-danger" onclick="window.app.startYdsExam('wrong')" data-i18n="examWrongBtn">Yanlışlarımı Tekrar Çöz</button>
+          </div>
+        </div>
+      </div>
+
       <div class="quiz-card" id="examPlayingView">
         <div class="quiz-header">
           <span class="muted-strong" id="examCounter">Soru 1 / 5</span>
@@ -372,25 +406,30 @@
 
         <div id="examPalette" class="exam-palette hidden"></div>
 
-        <div class="exam-question-stem" id="examQuestionText"></div>
-        <div class="exam-question-prompt" id="examPromptTr"></div>
+        <div class="exam-split-layout" id="examSplitLayout">
+          <aside class="exam-passage-box hidden" id="examPassageBox"></aside>
+          <div class="exam-split-body">
+            <div class="exam-question-stem" id="examQuestionText"></div>
+            <div class="exam-question-prompt" id="examPromptTr"></div>
 
-        <div class="exam-options" id="examOptions"></div>
+            <div class="exam-options" id="examOptions"></div>
 
-        <div class="exam-hint-wrap" id="examHintWrap">
-          <button type="button" class="btn btn-xs" onclick="window.app.toggleExamGrammarHint()">
-            📖 <span data-i18n="examGrammarHint">Dilbilgisi İpucunu Göster</span>
-          </button>
-          <div class="exam-hint-box hidden" id="examGrammarHintBox"></div>
-        </div>
+            <div class="exam-hint-wrap" id="examHintWrap">
+              <button type="button" class="btn btn-xs" id="btnExamHintToggle" onclick="window.app.toggleActiveExamHint()">
+                📖 <span data-i18n="examGrammarHint">Dilbilgisi İpucunu Göster</span>
+              </button>
+              <div class="exam-hint-box hidden" id="examGrammarHintBox"></div>
+            </div>
 
-        <div class="quiz-feedback" id="examFeedback"></div>
-        <div class="exam-nav-row">
-          <button type="button" class="btn btn-primary hidden" id="examNextBtn" onclick="window.app.nextExamQuestion()" data-i18n="quizNext">Sonraki Soru</button>
-          <div class="button-row-center hidden" id="examMockNav">
-            <button type="button" class="btn btn-sm" onclick="window.app.prevExamQuestion()" data-i18n="examPrevBtn">⬅️ Önceki</button>
-            <button type="button" class="btn btn-sm" onclick="window.app.nextExamQuestion()" data-i18n="quizNext">Sonraki Soru</button>
-            <button type="button" class="btn btn-sm btn-success" onclick="window.app.submitMockExam(false)" data-i18n="examSubmitBtn">🏁 Sınavı Bitir</button>
+            <div class="quiz-feedback" id="examFeedback"></div>
+            <div class="exam-nav-row">
+              <button type="button" class="btn btn-primary hidden" id="examNextBtn" onclick="window.app.nextActiveExamQuestion()" data-i18n="quizNext">Sonraki Soru</button>
+              <div class="button-row-center hidden" id="examMockNav">
+                <button type="button" class="btn btn-sm" onclick="window.app.prevActiveExamQuestion()" data-i18n="examPrevBtn">⬅️ Önceki</button>
+                <button type="button" class="btn btn-sm" onclick="window.app.nextActiveExamQuestion()" data-i18n="quizNext">Sonraki Soru</button>
+                <button type="button" class="btn btn-sm btn-success" onclick="window.app.submitActiveMockExam(false)" data-i18n="examSubmitBtn">🏁 Sınavı Bitir</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -750,6 +789,7 @@
 <script src="./js/modules/table-dynamic.js"></script>
 <script src="./js/modules/flashcard-quiz.js"></script>
 <script src="./js/modules/auzef-exam-ui.js"></script>
+<script src="./js/modules/yds-exam-ui.js"></script>
 <script src="./js/modules/studio-import-ui.js"></script>
 <script src="./js/app.js"></script>
 

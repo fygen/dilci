@@ -61,9 +61,10 @@
         }
       }
 
-      const unitBadge = item.unit
-        ? `<span class="unit-tag">${uLetter}${item.unit}</span>`
-        : `<span class="unit-tag">—</span>`;
+      const isYds = Boolean(item.freq);
+      const unitBadge = isYds
+        ? `<span class="unit-tag">P${item.unit}</span> <span class="freq-badge" title="${c.escapeAttr(window.I18N.t('ydsFreqTitle'))}">×${item.freq}</span>`
+        : (item.unit ? `<span class="unit-tag">${uLetter}${item.unit}</span>` : `<span class="unit-tag">—</span>`);
       const catText = item.category ? `<span class="cat-sub">${c.escapeHtml(item.category)}</span>` : '';
       const noteHtml = item.note
         ? `<span class="note-indicator" title="${c.escapeAttr(item.note)}">💡 ${c.escapeHtml(item.note)}</span>`

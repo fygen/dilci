@@ -131,7 +131,9 @@
     badge.className = `badge-pill fc-badge badge-${prog.status}`;
     badge.textContent = c.getStatusLabel(prog.status);
 
-    const unitText = item.unit ? `${window.I18N.t('scopeUnitPrefix')} ${item.unit}` : (item.category || '');
+    const unitText = item.freq
+      ? `${window.I18N.t('ydsPackPrefix')} ${item.unit} • ×${item.freq}`
+      : (item.unit ? `${window.I18N.t('scopeUnitPrefix')} ${item.unit}` : (item.category || ''));
     document.getElementById('fcUnitBadge').textContent = unitText;
     document.getElementById('fcBackUnitBadge').textContent = unitText;
 

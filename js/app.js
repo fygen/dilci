@@ -28,11 +28,35 @@
       isBuiltIn: true,
       hasExam: false,
       hasGrammar: false
+    },
+    {
+      id: 'yds-en',
+      name: 'YDS Akademik Kelimeler (2013–2026)',
+      targetLang: 'en-US',
+      nativeLang: 'tr-TR',
+      description: 'YDS çıkmış sınavlardan frekans sıralı akademik kelimeler, şıklar ve phrasal verb’ler',
+      isBuiltIn: true,
+      hasExam: true,
+      hasGrammar: true
+    },
+    {
+      id: 'kpds-en',
+      name: 'KPDS Akademik Kelimeler (2006–2012)',
+      targetLang: 'en-US',
+      nativeLang: 'tr-TR',
+      description: 'KPDS çıkmış sınavlardan frekans sıralı akademik kelimeler, şıklar ve phrasal verb’ler',
+      isBuiltIn: true,
+      hasExam: true,
+      hasGrammar: true
     }
   ];
 
   const state = {
-    workspace: 'auzef', // 'auzef' | 'studio'
+    workspace: 'auzef', // 'auzef' | 'yds' | 'studio'
+    ydsSource: 'yds',   // 'yds' | 'kpds' | 'both'
+    ydsDataLoaded: false,
+    ydsLoadPromise: null,
+    ydsCombinedCache: null,
     studioDeckId: 'core-100',
     uiLang: 'tr',
     theme: 'light',
@@ -90,6 +114,7 @@
 
   function getActiveDeckId() {
     if (state.workspace === 'auzef') return 'auzef-yd1';
+    if (state.workspace === 'yds') return state.ydsSource === 'kpds' ? 'kpds-en' : 'yds-en';
     if (getStudioDecks().some(d => d.id === state.studioDeckId)) return state.studioDeckId;
     return 'core-100';
   }
@@ -101,18 +126,120 @@
     return Object.assign({}, item, ov, { extra: Object.assign({}, item.extra || {}, ov.extra || {}) });
   }
 
+  function getYdsCombinedData() {
+    if (state.ydsCombinedCache) return state.ydsCombinedCache;
+    const yw = root.YDS_WORDS || [];
+    const kw = root.KPDS_WORDS || [];
+    const byKey = new Map();
+    const catPrio = { 'Phrasal Verb': 3, 'Soru Şıkkı': 2, 'Akademik Metin': 1 };
+
+    function ingest(list) {
+      for (const item of list) {
+        const key = item.word.toLowerCase();
+        if (!byKey.has(key)) {
+          byKey.set(key, Object.assign({}, item, {
+            freq: item.freq || 0,
+            examCount: item.examCount || 1
+          }));
+        } else {
+          const cur = byKey.get(key);
+          cur.freq += (item.freq || 0);
+          cur.examCount += (item.examCount || 1);
+          if ((catPrio[item.category] || 0) > (catPrio[cur.category] || 0)) cur.category = item.category;
+          if (!cur.meaning && item.meaning) cur.meaning = item.meaning;
+          if (!cur.example && item.example) cur.example = item.example;
+        }
+      }
+    }
+    ingest(yw); // YDS ingested first so canonical ID stays yds-w-* when shared
+    ingest(kw);
+
+    const merged = Array.from(byKey.values()).sort((a, b) => (b.freq - a.freq) || (b.examCount - a.examCount) || a.word.localeCompare(b.word));
+    const packSize = 50;
+    const packs = [];
+    for (let i = 0; i < merged.length; i += packSize) {
+      const chunk = merged.slice(i, i + packSize);
+      const u = Math.floor(i / packSize) + 1;
+      chunk.forEach(w => { w.unit = u; });
+      packs.push({
+        unit: u,
+        title: u === 1 ? `#1–${chunk.length} En Sık` : `#${i + 1}–${i + chunk.length}`,
+        count: chunk.length,
+        minFreq: chunk[chunk.length - 1].freq,
+        maxFreq: chunk[0].freq
+      });
+    }
+    state.ydsCombinedCache = { packs, words: merged };
+    return state.ydsCombinedCache;
+  }
+
+  function getActiveYdsPacks() {
+    if (!state.ydsDataLoaded) return [];
+    if (state.ydsSource === 'yds') return root.YDS_PACKS || [];
+    if (state.ydsSource === 'kpds') return root.KPDS_PACKS || [];
+    return getYdsCombinedData().packs;
+  }
+
   function getWordsForDeckId(deckId) {
     let raw = [];
     if (deckId === 'auzef-yd1') {
       raw = [...(root.AUZEF_WORDS || []), ...state.customWords.filter(w => w.deckId === 'auzef-yd1')];
     } else if (deckId === 'core-100') {
       raw = [...(root.INITIAL_WORDS || []), ...state.customWords.filter(w => w.deckId === 'core-100')];
+    } else if (deckId === 'yds-en') {
+      raw = state.ydsSource === 'both' ? getYdsCombinedData().words : (root.YDS_WORDS || []);
+    } else if (deckId === 'kpds-en') {
+      raw = root.KPDS_WORDS || [];
     } else if (deckId === 'all') {
-      raw = [...(root.AUZEF_WORDS || []), ...(root.INITIAL_WORDS || []), ...state.customWords];
+      raw = [
+        ...(root.AUZEF_WORDS || []),
+        ...(root.INITIAL_WORDS || []),
+        ...(root.YDS_WORDS || []),
+        ...(root.KPDS_WORDS || []),
+        ...state.customWords
+      ];
     } else {
       raw = state.customWords.filter(w => w.deckId === deckId);
     }
     return raw.map(applyWordOverride).filter(Boolean);
+  }
+
+  function loadScriptOnce(src) {
+    return new Promise((resolve, reject) => {
+      if (document.querySelector(`script[src="${src}"]`)) { resolve(); return; }
+      const s = document.createElement('script');
+      s.src = src;
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error('Failed to load ' + src));
+      document.head.appendChild(s);
+    });
+  }
+
+  function ensureYdsDataLoaded() {
+    if (state.ydsDataLoaded) return Promise.resolve();
+    if (state.ydsLoadPromise) return state.ydsLoadPromise;
+    const files = [
+      './js/data/yds-words.js',
+      './js/data/kpds-words.js',
+      './js/data/yds-exam.js',
+      './js/data/kpds-exam.js',
+      './js/data/yds-grammar.js'
+    ];
+    state.ydsLoadPromise = Promise.all(files.map(loadScriptOnce)).then(() => {
+      state.ydsDataLoaded = true;
+      state.ydsCombinedCache = null;
+      if (state.workspace === 'yds') {
+        renderSelectors();
+        refreshActiveTab();
+        updateGlobalStats();
+      }
+    }).catch((err) => {
+      console.error('YDS lazy-load error:', err);
+      state.ydsLoadPromise = null;
+      showToast('YDS / KPDS veri dosyaları yüklenemedi.');
+    });
+    return state.ydsLoadPromise;
   }
 
   function getDefaultColumns(direction) {
@@ -125,7 +252,7 @@
   }
 
   function getActiveDeckColumns() {
-    if (state.workspace === 'auzef') return getDefaultColumns(state.direction);
+    if (state.workspace === 'auzef' || state.workspace === 'yds') return getDefaultColumns(state.direction);
     const deck = getDeckById(getActiveDeckId());
     const ov = state.deckOverridesMap[deck.id];
     if (ov && Array.isArray(ov.columns) && ov.columns.length > 0) return ov.columns;
@@ -186,7 +313,8 @@
   }
 
   function isBuiltInWordId(id) {
-    return String(id || '').startsWith('auzef-') || String(id || '').startsWith('core-');
+    const s = String(id || '');
+    return s.startsWith('auzef-') || s.startsWith('core-') || s.startsWith('yds-w-') || s.startsWith('kpds-w-');
   }
 
   function evaluateColumnValue(val, targetVal, colLangRole) {
@@ -264,7 +392,8 @@
     // Phase A: Synchronous instant render using built-in data (0ms!)
     state.uiLang = safeStorageGet('dilci_lang', 'tr');
     state.theme = safeStorageGet('dilci_theme', 'light');
-    state.workspace = safeStorageGet('dilci_ws', 'auzef') === 'studio' ? 'studio' : 'auzef';
+    state.workspace = ['auzef', 'yds', 'studio'].includes(safeStorageGet('dilci_ws', 'auzef')) ? safeStorageGet('dilci_ws', 'auzef') : 'auzef';
+    state.ydsSource = ['yds', 'kpds', 'both'].includes(safeStorageGet('dilci_yds_source', 'yds')) ? safeStorageGet('dilci_yds_source', 'yds') : 'yds';
     state.dailyActivity = root.SRS.normalizeDailyActivity(null);
 
     applyTheme();
@@ -277,8 +406,13 @@
     renderSelectors();
     updateDirectionUI();
     updateColumnToggleButtons();
-    renderTable();
-    updateGlobalStats();
+    if (state.workspace === 'yds') {
+      renderYdsLoadingState();
+      ensureYdsDataLoaded();
+    } else {
+      renderTable();
+      updateGlobalStats();
+    }
 
     // Phase B: Async hydrate from IndexedDB (never blocks UI, guaranteed ≤2s)
     hydrateFromDB().catch(err => console.error('Hydrate error:', err));
@@ -289,10 +423,11 @@
     await root.DilciDB.openDB();
     await root.DilciDB.migrateLegacyV2();
 
-    const [savedLang, savedTheme, savedWs, savedStudioDeck, ttsRate, onlineAudio, voicesByLang, savedActivity] = await Promise.all([
+    const [savedLang, savedTheme, savedWs, savedYdsSource, savedStudioDeck, ttsRate, onlineAudio, voicesByLang, savedActivity] = await Promise.all([
       root.DilciDB.getMeta('uiLang', null),
       root.DilciDB.getMeta('theme', null),
       root.DilciDB.getMeta('workspace', null),
+      root.DilciDB.getMeta('ydsSource', null),
       root.DilciDB.getMeta('studioDeckId', 'core-100'),
       root.DilciDB.getMeta('ttsRate', 0.9),
       root.DilciDB.getMeta('onlineAudio', true),
@@ -302,7 +437,8 @@
 
     if (savedLang) state.uiLang = savedLang;
     if (savedTheme) state.theme = savedTheme;
-    if (savedWs === 'auzef' || savedWs === 'studio') state.workspace = savedWs;
+    if (['auzef', 'yds', 'studio'].includes(savedWs)) state.workspace = savedWs;
+    if (['yds', 'kpds', 'both'].includes(savedYdsSource)) state.ydsSource = savedYdsSource;
     state.studioDeckId = savedStudioDeck || 'core-100';
     state.dailyActivity = root.SRS.normalizeDailyActivity(savedActivity);
     root.TTS.configure({ rate: Number(ttsRate) || 0.9, onlineAudio: onlineAudio !== false, voicesByLang: voicesByLang || {} });
@@ -349,8 +485,12 @@
     renderSelectors();
     updateDirectionUI();
     updateColumnToggleButtons();
-    refreshActiveTab();
-    updateGlobalStats();
+    if (state.workspace === 'yds' && !state.ydsDataLoaded) {
+      ensureYdsDataLoaded();
+    } else {
+      refreshActiveTab();
+      updateGlobalStats();
+    }
 
     if (root.DilciStudioImport) root.DilciStudioImport.handleUrlHash();
   }
@@ -386,26 +526,37 @@
   // ==========================================================================
   function updateWorkspaceUI() {
     const isAuzef = state.workspace === 'auzef';
-    const wsAuzef = document.getElementById('wsBtnAuzef');
-    const wsStudio = document.getElementById('wsBtnStudio');
-    if (wsAuzef) wsAuzef.classList.toggle('active', isAuzef);
-    if (wsStudio) wsStudio.classList.toggle('active', !isAuzef);
+    const isYds = state.workspace === 'yds';
+    const isStudio = state.workspace === 'studio';
+    const hasExamGrammar = isAuzef || isYds;
+
+    document.getElementById('wsBtnAuzef')?.classList.toggle('active', isAuzef);
+    document.getElementById('wsBtnYds')?.classList.toggle('active', isYds);
+    document.getElementById('wsBtnStudio')?.classList.toggle('active', isStudio);
 
     const sub = document.getElementById('appSubtitleText');
-    if (sub) sub.textContent = root.I18N.t(isAuzef ? 'wsAuzefSub' : 'wsStudioSub');
+    if (sub) sub.textContent = root.I18N.t(isAuzef ? 'wsAuzefSub' : (isYds ? 'wsYdsSub' : 'wsStudioSub'));
 
-    const deckWrap = document.getElementById('deckSelectWrap');
-    if (deckWrap) deckWrap.classList.toggle('hidden', isAuzef);
+    document.getElementById('ydsSourceWrap')?.classList.toggle('hidden', !isYds);
+    const ydsSel = document.getElementById('ydsSourceSelect');
+    if (ydsSel && isYds) ydsSel.value = state.ydsSource;
 
-    const colBtn = document.getElementById('btnColumnsModal');
-    if (colBtn) colBtn.classList.toggle('hidden', isAuzef);
+    document.getElementById('deckSelectWrap')?.classList.toggle('hidden', !isStudio);
+    document.getElementById('btnColumnsModal')?.classList.toggle('hidden', !isStudio);
+
+    document.getElementById('auzefExamPanel')?.classList.toggle('hidden', !isAuzef);
+    document.getElementById('ydsExamPanel')?.classList.toggle('hidden', !isYds);
+
+    const examBtn = document.getElementById('tabBtnExam');
+    if (examBtn) examBtn.textContent = root.I18N.t(isYds ? 'tabExamYds' : 'tabExam');
+    const gramBtn = document.getElementById('tabBtnGrammar');
+    if (gramBtn) gramBtn.textContent = root.I18N.t(isYds ? 'tabGrammarYds' : 'tabGrammar');
 
     ['tabBtnExam', 'tabBtnGrammar', 'mobTabBtnExam', 'mobTabBtnGrammar'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.classList.toggle('hidden', !isAuzef);
+      document.getElementById(id)?.classList.toggle('hidden', !hasExamGrammar);
     });
 
-    if (!isAuzef && (state.activeTab === 'exam' || state.activeTab === 'grammar')) {
+    if (!hasExamGrammar && (state.activeTab === 'exam' || state.activeTab === 'grammar')) {
       state.activeTab = 'table';
       document.querySelectorAll('.tab-btn, .mob-nav-btn').forEach(btn => {
         btn.classList.toggle('active', btn.getAttribute('data-tab') === 'table');
@@ -414,11 +565,23 @@
         c.classList.toggle('active', c.id === 'tab-table');
       });
     }
+
+    // Reset exam passage split class when returning to AUZEF
+    if (isAuzef) {
+      document.getElementById('examSplitLayout')?.classList.remove('has-passage');
+      document.getElementById('examPassageBox')?.classList.add('hidden');
+    }
+  }
+
+  function renderYdsLoadingState() {
+    const tbody = document.getElementById('vocabTableBody');
+    if (tbody) tbody.innerHTML = `<tr><td colspan="9" class="yds-loading-card">⏳ ${escapeHtml(root.I18N.t('ydsLoading'))}</td></tr>`;
   }
 
   function switchWorkspace(ws) {
-    const next = ws === 'studio' ? 'studio' : 'auzef';
+    const next = ['auzef', 'yds', 'studio'].includes(ws) ? ws : 'auzef';
     if (root.DilciAuzefExam) root.DilciAuzefExam.stopExamTimer();
+    if (root.DilciYdsExam) root.DilciYdsExam.stopExamTimer();
     state.workspace = next;
     state.scope = 'all';
     state.categoryFilter = 'all';
@@ -428,8 +591,50 @@
     updateWorkspaceUI();
     renderSelectors();
     populateVoiceSelect();
+    if (next === 'yds' && !state.ydsDataLoaded) {
+      renderYdsLoadingState();
+      ensureYdsDataLoaded();
+      return;
+    }
     refreshActiveTab();
     updateGlobalStats();
+  }
+
+  async function onYdsSourceChange(src) {
+    const next = ['yds', 'kpds', 'both'].includes(src) ? src : 'yds';
+    if (root.DilciYdsExam) root.DilciYdsExam.stopExamTimer();
+    state.ydsSource = next;
+    state.scope = 'all';
+    state.categoryFilter = 'all';
+    state.revealedRows.clear();
+    safeStorageSet('dilci_yds_source', next);
+    if (root.DilciDB) await root.DilciDB.setMeta('ydsSource', next);
+    if (!state.ydsDataLoaded) {
+      renderYdsLoadingState();
+      await ensureYdsDataLoaded();
+      return;
+    }
+    if (state.ydsExam) state.ydsExam.questions = [];
+    renderSelectors();
+    refreshActiveTab();
+    updateGlobalStats();
+  }
+
+  function toggleActiveExamHint() {
+    if (state.workspace === 'yds' && root.DilciYdsExam) root.DilciYdsExam.toggleHint();
+    else if (root.DilciAuzefExam) root.DilciAuzefExam.toggleExamGrammarHint();
+  }
+  function nextActiveExamQuestion() {
+    if (state.workspace === 'yds' && root.DilciYdsExam) root.DilciYdsExam.nextQuestion();
+    else if (root.DilciAuzefExam) root.DilciAuzefExam.nextExamQuestion();
+  }
+  function prevActiveExamQuestion() {
+    if (state.workspace === 'yds' && root.DilciYdsExam) root.DilciYdsExam.prevQuestion();
+    else if (root.DilciAuzefExam) root.DilciAuzefExam.prevExamQuestion();
+  }
+  function submitActiveMockExam(auto) {
+    if (state.workspace === 'yds' && root.DilciYdsExam) root.DilciYdsExam.submitMockExam(auto);
+    else if (root.DilciAuzefExam) root.DilciAuzefExam.submitMockExam(auto);
   }
 
   function switchTab(tabName) {
@@ -445,18 +650,28 @@
   }
 
   function refreshActiveTab() {
+    if (state.workspace === 'yds' && !state.ydsDataLoaded) {
+      renderYdsLoadingState();
+      ensureYdsDataLoaded();
+      return;
+    }
     if (state.activeTab === 'table') renderTable();
     else if (state.activeTab === 'flashcard' && root.DilciPractice) root.DilciPractice.initFlashcards(state.flashcard.filter);
     else if (state.activeTab === 'quiz' && root.DilciPractice) root.DilciPractice.startQuizFromControls();
-    else if (state.activeTab === 'exam' && root.DilciAuzefExam) root.DilciAuzefExam.initExamTab();
-    else if (state.activeTab === 'grammar' && root.DilciAuzefExam) root.DilciAuzefExam.renderGrammarTab();
-    else if (state.activeTab === 'stats') renderStatsTab();
+    else if (state.activeTab === 'exam') {
+      if (state.workspace === 'yds' && root.DilciYdsExam) root.DilciYdsExam.initExamTab();
+      else if (root.DilciAuzefExam) root.DilciAuzefExam.initExamTab();
+    } else if (state.activeTab === 'grammar') {
+      if (state.workspace === 'yds' && root.DilciYdsExam) root.DilciYdsExam.renderGrammarTab();
+      else if (root.DilciAuzefExam) root.DilciAuzefExam.renderGrammarTab();
+    } else if (state.activeTab === 'stats') renderStatsTab();
   }
 
   function renderSelectors() {
     const isAuzef = state.workspace === 'auzef';
+    const isYds = state.workspace === 'yds';
     const deckSel = document.getElementById('deckSelect');
-    if (deckSel && !isAuzef) {
+    if (deckSel && !isAuzef && !isYds) {
       const studioDecks = getStudioDecks();
       deckSel.innerHTML = studioDecks.map(d => {
         const name = d.id === 'core-100' ? root.I18N.t('deckCore') : d.name;
@@ -486,6 +701,17 @@
       scopeSel.value = scopeSel.querySelector && !scopeSel.querySelector(`option[value="${state.scope}"]`) ? 'all' : state.scope;
       if (!scopeSel.value) scopeSel.value = 'all';
       state.scope = scopeSel.value;
+    } else if (isYds) {
+      wrap.classList.remove('hidden');
+      const packs = getActiveYdsPacks();
+      const pPrefix = root.I18N.t('ydsPackPrefix');
+      let html = `<option value="all">${escapeHtml(root.I18N.t('scopeAll'))} (${getWordsForDeckId(getActiveDeckId()).length})</option>`;
+      packs.forEach(p => {
+        html += `<option value="unit:${p.unit}">${escapeHtml(pPrefix)} ${p.unit}: ${escapeHtml(p.title)} (×${p.minFreq}–${p.maxFreq})</option>`;
+      });
+      scopeSel.innerHTML = html;
+      if (!scopeSel.querySelector || !scopeSel.querySelector(`option[value="${state.scope}"]`)) state.scope = 'all';
+      scopeSel.value = state.scope;
     } else {
       const cats = Array.from(new Set(getWordsForDeckId(getActiveDeckId()).map(w => w.category).filter(Boolean)));
       if (cats.length > 1) {
@@ -534,7 +760,7 @@
 
   function renderTable() {
     const rows = getFilteredTableWords();
-    if (state.workspace === 'auzef' && root.DilciTableClassic) {
+    if ((state.workspace === 'auzef' || state.workspace === 'yds') && root.DilciTableClassic) {
       root.DilciTableClassic.render(rows);
     } else if (root.DilciTableDynamic) {
       root.DilciTableDynamic.render(rows);
@@ -662,8 +888,12 @@
     renderSelectors();
     updateDirectionUI();
     updateColumnToggleButtons();
-    refreshActiveTab();
-    updateGlobalStats();
+    if (state.workspace === 'yds' && !state.ydsDataLoaded) {
+      ensureYdsDataLoaded();
+    } else {
+      refreshActiveTab();
+      updateGlobalStats();
+    }
   }
 
   function populateLanguageSelects() {
@@ -949,12 +1179,15 @@
     setText('statStreak', state.dailyActivity ? (state.dailyActivity.streakDays || 0) : 0);
 
     const isAuzef = state.workspace === 'auzef';
+    const isYds = state.workspace === 'yds';
     const weakUnitsSec = document.getElementById('weakUnitsSection');
     const weakUnitsGrid = document.getElementById('weakUnitsGrid');
     const mapSection = document.getElementById('unitMasterySection');
     const mapGrid = document.getElementById('unitMapGrid');
+    const mapTitle = mapSection ? mapSection.querySelector('h3') : null;
 
     if (isAuzef) {
+      if (mapTitle) mapTitle.textContent = root.I18N.t('statsUnitMap');
       mapSection?.classList.remove('hidden');
       weakUnitsSec?.classList.remove('hidden');
       const auzefWords = root.AUZEF_WORDS || [];
@@ -989,6 +1222,50 @@
         <div class="progress-bar-bg"><div class="progress-bar-fill" style="width:${x.vocabPct}%"></div></div>
         <div class="unit-map-meta"><span>${x.um}/${x.totalW}</span><span>Sınav: ${x.uqOk}/${x.totalQ}</span><button type="button" class="btn btn-xs" onclick="window.app.focusUnitAndTab(${x.u.unit}, 'table')">${escapeHtml(root.I18N.t('statsStudyBtn'))}</button></div>
       </div>`).join('');
+    } else if (isYds && state.ydsDataLoaded && root.DilciYdsExam) {
+      if (mapTitle) mapTitle.textContent = root.I18N.t('ydsStatsPackMap');
+      mapSection?.classList.remove('hidden');
+      weakUnitsSec?.classList.remove('hidden');
+      const allW = getWordsForDeckId(getActiveDeckId());
+      const packs = getActiveYdsPacks();
+      const bank = root.DilciYdsExam.getActiveExamBank();
+      const pPrefix = root.I18N.t('ydsPackPrefix');
+
+      const packScores = packs.map(p => {
+        const pw = allW.filter(w => w.unit === p.unit);
+        const pm = pw.filter(w => getProgress(w.id).status === 'mastered').length;
+        const pct = pw.length ? Math.round((pm / pw.length) * 100) : 0;
+        return { p, pm, totalW: pw.length, pct };
+      });
+
+      if (weakUnitsGrid) {
+        const weakest = packScores.filter(x => x.pct < 85).slice(0, 3);
+        const secPerf = root.DilciYdsExam.SECTION_ORDER.map(sec => {
+          const qs = bank.questions.filter(q => q.section === sec);
+          const att = qs.filter(q => state.examStatsMap[q.id]?.attempts > 0);
+          const ok = att.filter(q => !state.examStatsMap[q.id]?.lastWrong).length;
+          return { sec, total: qs.length, att: att.length, ok };
+        }).filter(x => x.total > 0);
+        weakUnitsGrid.innerHTML = weakest.map(x => `<div class="weak-unit-card">
+            <div class="unit-map-top"><span>${escapeHtml(pPrefix)} ${x.p.unit} (${escapeHtml(x.p.title)})</span><span class="badge-pill badge-learning">%${x.pct}</span></div>
+            <div class="button-group">
+              <button type="button" class="btn btn-xs" onclick="window.app.focusYdsPackAndTab(${x.p.unit}, 'table')">📋 ${escapeHtml(root.I18N.t('statsStudyBtn'))}</button>
+              <button type="button" class="btn btn-xs btn-primary" onclick="window.app.focusYdsPackAndTab(${x.p.unit}, 'flashcard')">🎴</button>
+            </div>
+          </div>`).join('') +
+          `<div class="weak-unit-card" style="grid-column: 1 / -1; background: var(--surface); border-color: var(--border);">
+            <div class="unit-map-top"><span><strong>${escapeHtml(root.I18N.t('ydsStatsSectionPerf'))}</strong></span></div>
+            <div class="breakdown-grid">${secPerf.map(sp => `<div class="breakdown-item"><span>${escapeHtml(root.DilciYdsExam.sectionLabel(sp.sec))}</span><strong>${sp.att ? `${sp.ok}/${sp.att}` : `0/${sp.total}`}</strong></div>`).join('')}</div>
+          </div>`;
+      }
+
+      if (mapGrid) {
+        mapGrid.innerHTML = packScores.slice(0, 18).map(x => `<div class="unit-map-card">
+          <div class="unit-map-top"><span>${escapeHtml(pPrefix)} ${x.p.unit}: ${escapeHtml(x.p.title)}</span><span class="badge-pill ${x.pct >= 80 ? 'badge-mastered' : 'badge-due'}">%${x.pct}</span></div>
+          <div class="progress-bar-bg"><div class="progress-bar-fill" style="width:${x.pct}%"></div></div>
+          <div class="unit-map-meta"><span>${x.pm}/${x.totalW}</span><span>×${x.p.minFreq}–${x.p.maxFreq}</span><button type="button" class="btn btn-xs" onclick="window.app.focusYdsPackAndTab(${x.p.unit}, 'table')">${escapeHtml(root.I18N.t('statsStudyBtn'))}</button></div>
+        </div>`).join('');
+      }
     } else {
       mapSection?.classList.add('hidden');
       weakUnitsSec?.classList.add('hidden');
@@ -1023,6 +1300,12 @@
   async function selectDeck(deckId) {
     if (deckId === 'auzef-yd1') {
       switchWorkspace('auzef');
+    } else if (deckId === 'yds-en') {
+      state.ydsSource = 'yds';
+      switchWorkspace('yds');
+    } else if (deckId === 'kpds-en') {
+      state.ydsSource = 'kpds';
+      switchWorkspace('yds');
     } else {
       state.studioDeckId = deckId;
       if (root.DilciDB) await root.DilciDB.setMeta('studioDeckId', deckId);
@@ -1142,6 +1425,14 @@
     submitMockExam: (a) => root.DilciAuzefExam && root.DilciAuzefExam.submitMockExam(a),
     focusUnitAndTab: (u, t) => root.DilciAuzefExam && root.DilciAuzefExam.focusUnitAndTab(u, t),
     focusUnitExam: (u) => root.DilciAuzefExam && root.DilciAuzefExam.focusUnitExam(u),
+    onYdsSourceChange,
+    setYdsExamStyle: (s) => root.DilciYdsExam && root.DilciYdsExam.setExamStyle(s),
+    startYdsExam: (m, p) => root.DilciYdsExam && root.DilciYdsExam.startExam(m, p),
+    toggleYdsPassage: () => root.DilciYdsExam && root.DilciYdsExam.togglePassage(),
+    jumpToYdsExamQuestion: (i) => root.DilciYdsExam && root.DilciYdsExam.jumpToQuestion(i),
+    focusYdsPackAndTab: (p, t) => root.DilciYdsExam && root.DilciYdsExam.focusPackAndTab(p, t),
+    focusYdsSectionExam: (s) => root.DilciYdsExam && root.DilciYdsExam.focusSectionExam(s),
+    toggleActiveExamHint, nextActiveExamQuestion, prevActiveExamQuestion, submitActiveMockExam,
     openImportModal: (f) => root.DilciStudioImport && root.DilciStudioImport.openImportModal(f),
     closeImportModal: () => root.DilciStudioImport && root.DilciStudioImport.closeImportModal(),
     onImportDestChange: () => root.DilciStudioImport && root.DilciStudioImport.onImportDestChange(),

@@ -2001,3 +2001,113 @@ kbd {
   .fc-controls { justify-content: center; }
   .quiz-typing-wrap { flex-direction: column; }
 }
+
+/* ==========================================================================
+   YDS / KPDS Frequency Badges, Exam Bar & Shared Passage Split Layout
+   ========================================================================== */
+.freq-badge {
+  display: inline-block;
+  margin-left: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: var(--primary-light);
+  color: var(--primary);
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  vertical-align: middle;
+}
+
+.yds-exam-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  align-items: center;
+}
+
+.yds-exam-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.yds-exam-group .select-input {
+  max-width: 240px;
+}
+
+.exam-split-layout {
+  display: block;
+}
+
+.exam-split-layout.has-passage {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(300px, 1.1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.exam-passage-box {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.exam-passage-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--primary-light);
+  border-bottom: 1px solid var(--border);
+}
+
+.exam-passage-body {
+  padding: 12px 14px;
+  font-size: 0.91rem;
+  line-height: 1.65;
+  color: var(--text-main);
+  max-height: 440px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.exam-passage-body.collapsed {
+  display: none;
+}
+
+.cloze-highlight {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+  font-weight: 700;
+}
+
+.cloze-highlight.active {
+  background: var(--warning-light);
+  color: var(--warning-text);
+  border: 1px solid var(--warning);
+}
+
+.yds-loading-card {
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.95rem;
+}
+
+@media (max-width: 960px) {
+  .exam-split-layout.has-passage {
+    grid-template-columns: 1fr;
+  }
+  .exam-passage-body {
+    max-height: 220px;
+  }
+}
